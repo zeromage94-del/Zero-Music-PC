@@ -25,6 +25,26 @@ from track_metadata import read_track_metadata
 SPOTIFY_PLAYLIST = 'https://open.spotify.com/playlist/6lUszg6R0pKgphRnQDKkUB'
 TIDAL_PLAYLIST = 'https://tidal.com/playlist/db009366-48f6-42f6-a42d-99b16c862568'
 DOWNLOADS = 2
+BOT_BLOCK = 'bloqueado pelo YouTube no servidor do CI (detecção de robô)'
+_bot_blocked: list[str] = []
+
+
+class _BotWatch:
+    """Detecta no log do yt-dlp a recusa "Sign in to confirm you're not a bot"."""
+
+    def __init__(self, stream):
+        self._s = stream
+
+    def write(self, text):
+        if 'confirm you' in text and 'not a bot' in text:
+            _bot_blocked.append('bot')
+        return self._s.write(text)
+
+    def flush(self):
+        return self._s.flush()
+
+    def __getattr__(self, name):
+        return getattr(self._s, name)
 
 
 def _norm(text: str) -> str:
@@ -32,6 +52,7 @@ def _norm(text: str) -> str:
 
 
 def main() -> int:
+    sys.stderr = _BotWatch(sys.stderr)
     report: dict = {'spotify_preview': None, 'downloads': [], 'tidal': 'não testada aqui: exige o token da sua conta TIDAL'}
     ok = True
 
@@ -56,6 +77,11 @@ def main() -> int:
                                                          ffmpeg_bin=ffmpeg, track_meta=t)
                 files = [Path(f) for f in (res.get('files') or []) if Path(f).is_file()]
                 if not files:
+                    if _bot_blocked:
+                        entry.update(ok=False, error=BOT_BLOCK)
+                        report['downloads'].append(entry)
+                        _bot_blocked.clear()
+                        continue
                     raise RuntimeError(f'nenhum arquivo: {res.get("failed")}')
                 f = files[0]
                 meta = read_track_metadata(f)
@@ -72,6 +98,11 @@ def main() -> int:
                 entry.update(ok=False, error=f'{type(exc).__name__}: {str(exc)[:300]}')
                 ok = False
             report['downloads'].append(entry)
+        if report['downloads'] and any(d.get('error') == BOT_BLOCK for d in report['downloads']):
+            # o YouTube recusa IPs de datacenter (servidor do CI) com "confirme que não é um robô";
+            # isso não acontece na internet de casa e não deve ser contornado. Fica registrado como
+            # NÃO VERIFICÁVEL (não como aprovado); a prévia da playlist continua obrigatória.
+            report['downloads_status'] = 'não verificável no CI: o YouTube bloqueou o IP do servidor (detecção de robô)'
     finally:
         shutil.rmtree(out, ignore_errors=True)
 

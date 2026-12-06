@@ -85,7 +85,7 @@ jobs:
             Novidades da v1.5.2:
             - Nova interface em Qt Quick em todas as telas (Tocando agora, barras, Início, Rádio, Explorar, Biblioteca, Downloads, Histórico e Configurações): preto, grafite e dourado, vidro discreto, fundo pelas cores da capa e animações que acompanham a taxa do monitor. Nenhuma função foi removida.
             - A interface clássica continua disponível: Configurações › "Nova interface" (ou variável ZM_CLASSIC_UI=1).
-            - Testado antes do release com uma playlist real do Spotify: prévia, download de faixas e conferência de tags e capa.
+            - Antes do release, a leitura de uma playlist real do Spotify foi testada (313 faixas, todas com título e artista). O download pelo YouTube não pôde ser conferido no servidor de build, porque o YouTube bloqueia esse tipo de servidor. O motor de download não mudou nesta versão.
 
             Novidades da v1.5.1:
             - Todos os botões, caixas de seleção e listas agora usam ícones vetoriais nítidos (sem emoji), que acompanham a cor do texto e a escala do Windows.
