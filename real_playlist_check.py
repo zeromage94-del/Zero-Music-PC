@@ -36,15 +36,38 @@ class _BotWatch:
         self._s = stream
 
     def write(self, text):
-        if 'confirm you' in text and 'not a bot' in text:
-            _bot_blocked.append('bot')
+        _check(text)
         return self._s.write(text)
+
+    @property
+    def buffer(self):
+        # o yt-dlp escreve em bytes direto no buffer do stderr
+        return _BufferWatch(self._s.buffer)
 
     def flush(self):
         return self._s.flush()
 
     def __getattr__(self, name):
         return getattr(self._s, name)
+
+
+def _check(text) -> None:
+    if isinstance(text, (bytes, bytearray)):
+        text = bytes(text).decode('utf-8', 'replace')
+    if 'confirm you' in text and 'not a bot' in text:
+        _bot_blocked.append('bot')
+
+
+class _BufferWatch:
+    def __init__(self, buf):
+        self._b = buf
+
+    def write(self, data):
+        _check(data)
+        return self._b.write(data)
+
+    def __getattr__(self, name):
+        return getattr(self._b, name)
 
 
 def _norm(text: str) -> str:
