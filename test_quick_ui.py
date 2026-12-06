@@ -134,6 +134,112 @@ class NowPlayingQuickTest(unittest.TestCase):
                 for p in patches:
                     p.stop()
 
+    def test_shell_bars_mirror_and_act(self):
+        from PySide6.QtGui import QColor, QIcon, QPixmap
+        from PySide6.QtWidgets import QApplication, QListWidgetItem
+        import app as mlm
+        qa = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            w, patches = _window(tmp, mlm)
+            try:
+                w.resize(1280, 800)
+                w.show()
+                qa.processEvents()
+                views = getattr(w, '_shell_views', None)
+                self.assertIsNotNone(views, 'QML bars should be installed')
+                sh = w._shell_bridge
+                # classic bars kept alive but hidden; QML bars in their place
+                self.assertTrue(w._classic_topbar.isHidden())
+                self.assertTrue(w._classic_bottombar.isHidden())
+                self.assertTrue(w._side_scroll.isHidden())
+                self.assertIs(w._topbar_frame, views['top'])
+                self.assertIs(w._bottombar_frame, views['bottom'])
+
+                # player bar mirror
+                w.bottom_title.setText('Faixa Z')
+                w.bottom_queue_box.setVisible(True)
+                w.bottom_progress.setValue(40)
+                sh.refresh()
+                st = sh.state
+                self.assertEqual(st['title']['text'], 'Faixa Z')
+                self.assertTrue(st['queueBox']['visible'])
+                self.assertEqual(st['progress']['value'], 40)
+
+                # sidebar: nav items with section headers, click = same nav button
+                nav = st['nav']
+                self.assertEqual(len(nav), len(w.nav_buttons))
+                self.assertIn('BIBLIOTECA', [n['header'] for n in nav])
+                lib_idx = [n['text'] for n in nav].index('Álbuns')
+                sh.runWith('nav', lib_idx)
+                self.assertEqual(w.stack.currentIndex(), mlm.TAB_LIBRARY)
+                self.assertEqual(w._lib_view, 'albums')
+                sh.refresh()
+                self.assertTrue(sh.state['nav'][lib_idx]['checked'])
+                sh.click('collapse')
+                sh.refresh()
+                self.assertTrue(sh.state['compact'])
+                sh.click('collapse')
+
+                # playlists list: icons go through the image provider, click = itemClicked
+                pm = QPixmap(40, 40)
+                pm.fill(QColor('#884422'))
+                w.sidebar_playlists_list.addItem(QListWidgetItem(QIcon(pm), 'Minha playlist'))
+                sh.refresh()
+                item = sh.state['playlists']['items'][0]
+                self.assertEqual(item['text'], 'Minha playlist')
+                self.assertTrue(item['icon'].startswith('image://zm/lw.playlists.0/'))
+                with patch.object(w, '_on_sidebar_playlist_clicked') as clicked:
+                    w.sidebar_playlists_list.itemClicked.disconnect()
+                    w.sidebar_playlists_list.itemClicked.connect(clicked)
+                    sh.activateItem('playlists', 0)
+                    clicked.assert_called_once()
+
+                # top bar: the field writes into the classic omnibar and submits through it
+                with patch.object(w, 'download_from_omnibar') as go:
+                    w.omni_input.returnPressed.disconnect()
+                    w.omni_input.returnPressed.connect(go)
+                    sh.setText('omni', 'https://tidal.com/track/1')
+                    sh.submit('omni')
+                    self.assertEqual(w.omni_input.text(), 'https://tidal.com/track/1')
+                    go.assert_called_once()
+                # Space while typing in the QML field must not toggle playback
+                w._focus_omnibar()
+                qa.processEvents()
+                if views['top'].quickWindow().activeFocusItem() is not None:
+                    with patch.object(w, '_toggle_play_pause') as tp:
+                        w._toggle_play_pause_space()
+                        tp.assert_not_called()
+                sh.run('settings')
+                self.assertEqual(w.stack.currentIndex(), mlm.TAB_SETTINGS)
+                sh.run('home')
+                self.assertEqual(w.stack.currentIndex(), mlm.TAB_HOME)
+
+                # volume + mute keep using the classic slider (and its saved setting)
+                sh.setValue('vol', 30)
+                self.assertEqual(w.bottom_vol_slider.value(), 30)
+                sh.run('muteToggle')
+                self.assertEqual(w.bottom_vol_slider.value(), 0)
+                sh.run('muteToggle')
+                self.assertEqual(w.bottom_vol_slider.value(), 30)
+
+                # the Now Playing screen still hides the top bar / sidebar
+                w._switch(mlm.TAB_NOW_PLAYING)
+                self.assertTrue(views['top'].isHidden())
+                self.assertTrue(w._sidebar_frame.isHidden())
+                w._switch(mlm.TAB_HOME)
+                self.assertFalse(views['top'].isHidden())
+
+                # line icons + brand mark come from the provider
+                prov = w._quick_provider
+                self.assertFalse(prov.requestPixmap('line/songs/d4af37', pm.size(), pm.size()).isNull())
+                self.assertFalse(prov.requestPixmap('brand/1', pm.size(), pm.size()).isNull())
+            finally:
+                w.close()
+                w.deleteLater()
+                qa.processEvents()
+                for p in patches:
+                    p.stop()
+
     def test_classic_screen_when_disabled(self):
         from PySide6.QtWidgets import QApplication
         import app as mlm
@@ -143,6 +249,9 @@ class NowPlayingQuickTest(unittest.TestCase):
             try:
                 self.assertIsNone(getattr(w, '_np_quick', None))
                 self.assertIsNone(getattr(w, '_np_bridge', None))
+                self.assertIsNone(getattr(w, '_shell_views', None))
+                self.assertFalse(w._topbar_frame.isHidden())
+                self.assertFalse(w._bottombar_frame.isHidden())
             finally:
                 w.close()
                 w.deleteLater()

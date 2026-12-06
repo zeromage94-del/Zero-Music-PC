@@ -41,7 +41,9 @@ RunPython -m PyInstaller --noconfirm --clean --onedir --windowed --name ZeroMusi
 $bin = Join-Path $root 'dist/ZeroMusic'
 $internal = Join-Path $bin '_internal'
 if (-not (Test-Path (Join-Path $bin 'ZeroMusic.exe'))) { throw 'Ausente: ZeroMusic.exe' }
-if (-not (Test-Path (Join-Path $internal 'quick_ui/qml/NowPlaying.qml'))) { throw 'Ausente: telas QML (quick_ui/qml)' }
+foreach ($qml in @('NowPlaying.qml', 'PlayerBar.qml', 'Sidebar.qml', 'TopBar.qml', 'ZmIconButton.qml')) {
+  if (-not (Test-Path (Join-Path $internal "quick_ui/qml/$qml"))) { throw "Ausente: tela QML quick_ui/qml/$qml" }
+}
 
 Write-Host '3/5 - Embutindo FFmpeg/FFprobe dentro de _internal (raiz limpa com apenas ZeroMusic.exe)'
 $ffExe   = Get-Command ffmpeg.exe  -ErrorAction SilentlyContinue

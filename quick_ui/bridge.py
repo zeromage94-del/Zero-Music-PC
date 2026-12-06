@@ -20,12 +20,14 @@ class PixmapProvider(QQuickImageProvider):
     """``image://zm/...`` for QML.
 
     - ``icon/<kind>/<rrggbb>``: the app's own vector icons (same drawing code as the widgets).
+    - ``line/<kind>/<rrggbb>``: the sidebar's line icons.
     - ``<key>/<generation>``: a pixmap registered with :meth:`set_pixmap` (e.g. the cover).
     """
 
-    def __init__(self, icon_factory):
+    def __init__(self, icon_factory, line_icon_factory=None):
         super().__init__(QQmlImageProviderBase.ImageType.Pixmap)
         self._icon_factory = icon_factory
+        self._line_icon_factory = line_icon_factory or icon_factory
         self._pixmaps: dict[str, QPixmap] = {}
 
     def set_pixmap(self, key: str, pix: QPixmap | None):
@@ -36,10 +38,11 @@ class PixmapProvider(QQuickImageProvider):
 
     def requestPixmap(self, id_: str, size: QSize, requested: QSize):  # noqa: N802 - Qt API
         parts = id_.split('/')
-        if parts[0] == 'icon' and len(parts) >= 3:
+        if parts[0] in ('icon', 'line') and len(parts) >= 3:
             px = requested.width() if requested.isValid() and requested.width() > 0 else 48
+            factory = self._icon_factory if parts[0] == 'icon' else self._line_icon_factory
             try:
-                return self._icon_factory(parts[1], '#' + parts[2], int(px))
+                return factory(parts[1], '#' + parts[2], int(px))
             except Exception:
                 return QPixmap()
         pix = self._pixmaps.get(parts[0])
@@ -395,3 +398,199 @@ class NowPlayingBridge(QObject):
     @Slot()
     def downloadSimilar(self):
         self._host._download_np_similar_tracks()
+
+
+class WidgetsBridge(QObject):
+    """Generic mirror of a set of classic widgets, for QML.
+
+    ``widgets`` maps a QML-facing name to a host attribute name (or a callable returning the
+    widget). QML reads ``w.state[name]`` (text, checked, visible, enabled, value, items...) and
+    acts through the widget itself (``click``, ``setChecked``, ``setValue``, ``setText``...),
+    so every existing signal/handler keeps doing the work. ``actions`` are extra named callables
+    (e.g. switching tabs) and ``values`` extra named read-only values.
+    """
+
+    stateChanged = Signal()
+    focusRequested = Signal(str)
+
+    def __init__(self, host, provider: PixmapProvider, widgets: dict, actions: dict | None = None,
+                 values: dict | None = None, poll_ms: int = 200):
+        super().__init__(host)
+        self._host = host
+        self._provider = provider
+        self._widgets = dict(widgets)
+        self._actions = dict(actions or {})
+        self._values = dict(values or {})
+        self._state: dict = {}
+        self._lw_cache: dict = {}
+        self._timer = QTimer(self)
+        self._timer.setInterval(poll_ms)
+        self._timer.timeout.connect(self.refresh)
+        self._soon = QTimer(self)
+        self._soon.setSingleShot(True)
+        self._soon.setInterval(0)
+        self._soon.timeout.connect(self.refresh)
+
+    def set_active(self, active: bool):
+        if active:
+            self.refresh()
+            self._timer.start()
+        else:
+            self._timer.stop()
+
+    def schedule(self):
+        self._soon.start()
+
+    def widget(self, name):
+        ref = self._widgets.get(name)
+        if ref is None:
+            return None
+        return ref() if callable(ref) else getattr(self._host, ref, None)
+
+    def _describe(self, name, w) -> dict:
+        from PySide6.QtWidgets import (QAbstractButton, QAbstractSlider, QComboBox, QLabel, QLineEdit,
+                                       QListWidget, QPlainTextEdit, QProgressBar)
+        d = {'visible': not w.isHidden(), 'enabled': w.isEnabled(), 'tip': w.toolTip()}
+        if isinstance(w, QAbstractButton):
+            d.update(text=_strip_symbol(w.text()), checked=w.isChecked(), checkable=w.isCheckable())
+        elif isinstance(w, QLabel):
+            d['text'] = w.text()
+        elif isinstance(w, QAbstractSlider):
+            d.update(value=w.value(), min=w.minimum(), max=w.maximum())
+        elif isinstance(w, QProgressBar):
+            d.update(value=w.value(), min=w.minimum(), max=w.maximum(), text=w.text())
+        elif isinstance(w, QLineEdit):
+            d.update(text=w.text(), placeholder=_strip_symbol(w.placeholderText()))
+        elif isinstance(w, QPlainTextEdit):
+            d.update(text=w.toPlainText(), placeholder=w.placeholderText())
+        elif isinstance(w, QComboBox):
+            d.update(text=w.currentText(), index=w.currentIndex(),
+                     items=[w.itemText(i) for i in range(w.count())])
+        elif isinstance(w, QListWidget):
+            sig = tuple((w.item(i).text(), w.item(i).toolTip(), w.item(i).icon().cacheKey()) for i in range(w.count()))
+            cached = self._lw_cache.get(name)
+            if cached is not None and cached[0] == sig:
+                items = cached[1]
+            else:   # rebuild (and re-render the icons) only when the list really changed
+                items = []
+                for i in range(w.count()):
+                    it = w.item(i)
+                    icon_url = ''
+                    ic = it.icon()
+                    if not ic.isNull():
+                        pm = ic.pixmap(64, 64)
+                        key = f'lw.{name}.{i}'
+                        self._provider.set_pixmap(key, pm)
+                        icon_url = f'image://zm/{key}/{pm.cacheKey()}'
+                    items.append({'text': it.text(), 'tip': it.toolTip(), 'icon': icon_url, 'row': i})
+                self._lw_cache[name] = (sig, items)
+            d.update(items=items, current=w.currentRow())
+        if hasattr(w, '_pulsing'):
+            d['pulsing'] = bool(w._pulsing)
+        col = getattr(w, '_color', None)
+        if col is not None and hasattr(col, 'name'):
+            d['color'] = col.name()
+        return d
+
+    @Slot()
+    def refresh(self):
+        snap = {}
+        try:
+            for name in self._widgets:
+                w = self.widget(name)
+                if w is not None:
+                    snap[name] = self._describe(name, w)
+            for name, fn in self._values.items():
+                try:
+                    snap[name] = fn()
+                except Exception:
+                    snap[name] = None
+        except RuntimeError:  # closing
+            self._timer.stop()
+            return
+        if snap != self._state:
+            self._state = snap
+            self.stateChanged.emit()
+
+    def _get_state(self):
+        return self._state
+
+    state = Property('QVariantMap', _get_state, notify=stateChanged)
+
+    # --- actions -----------------------------------------------------------------------------
+    @Slot(str)
+    def click(self, name):
+        w = self.widget(name)
+        if w is not None and w.isEnabled():
+            w.click()
+        self.schedule()
+
+    @Slot(str, bool)
+    def setChecked(self, name, on):
+        w = self.widget(name)
+        if w is not None:
+            w.setChecked(bool(on))
+        self.schedule()
+
+    @Slot(str, int)
+    def setValue(self, name, value):
+        w = self.widget(name)
+        if w is not None:
+            w.setValue(int(value))
+            if hasattr(w, 'sliderMoved'):
+                w.sliderMoved.emit(int(value))
+        self.schedule()
+
+    @Slot(str, str)
+    def setText(self, name, text):
+        from PySide6.QtWidgets import QPlainTextEdit
+        w = self.widget(name)
+        if w is None:
+            return
+        if isinstance(w, QPlainTextEdit):
+            if w.toPlainText() != text:
+                w.setPlainText(text)
+        elif w.text() != text:
+            w.setText(text)
+        self.schedule()
+
+    @Slot(str)
+    def submit(self, name):
+        w = self.widget(name)
+        if w is not None and hasattr(w, 'returnPressed'):
+            w.returnPressed.emit()
+        self.schedule()
+
+    @Slot(str, int)
+    def selectIndex(self, name, index):
+        w = self.widget(name)
+        if w is not None:
+            w.setCurrentIndex(int(index))
+        self.schedule()
+
+    @Slot(str, int)
+    def activateItem(self, name, row):
+        w = self.widget(name)
+        if w is None or not (0 <= int(row) < w.count()):
+            return
+        it = w.item(int(row))
+        w.setCurrentRow(int(row))
+        w.itemClicked.emit(it)
+        self.schedule()
+
+    def request_focus(self, name: str):
+        self.focusRequested.emit(name)
+
+    @Slot(str)
+    def run(self, name):
+        fn = self._actions.get(name)
+        if fn is not None:
+            fn()
+        self.schedule()
+
+    @Slot(str, 'QVariant')
+    def runWith(self, name, value):
+        fn = self._actions.get(name)
+        if fn is not None:
+            fn(value)
+        self.schedule()

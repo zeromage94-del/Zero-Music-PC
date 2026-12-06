@@ -9,8 +9,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, QUrl
-from PySide6.QtGui import QColor
+from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QUrl
+from PySide6.QtGui import QColor, QCursor
 from PySide6.QtWidgets import QScrollArea, QStackedWidget, QWidget
 
 QML_DIR = Path(__file__).resolve().parent / 'qml'
@@ -39,13 +39,17 @@ class _VisibilityWatch(QObject):
         return False
 
 
-def _make_view(provider, context: dict, qml_file: str, log):
+def _make_view(provider, context: dict, qml_file: str, log, transparent: bool = False, min_size=(320, 240)):
     from PySide6.QtQuickWidgets import QQuickWidget
 
     view = QQuickWidget()
     view.setResizeMode(QQuickWidget.SizeRootObjectToView)
-    view.setClearColor(QColor('#08080a'))
-    view.setMinimumSize(320, 240)
+    if transparent:   # bars drawn over the window's own background
+        view.setAttribute(Qt.WA_AlwaysStackOnTop)
+        view.setClearColor(Qt.transparent)
+    else:
+        view.setClearColor(QColor('#08080a'))
+    view.setMinimumSize(*min_size)
     view.engine().addImageProvider('zm', provider)
     ctx = view.rootContext()
     for name, value in context.items():
@@ -107,6 +111,148 @@ def install_now_playing(win, icon_factory, reduced_motion: bool, log=print) -> b
         return True
     except Exception as exc:  # never block the app because of the new UI
         log(f'Interface Qt Quick indisponível: {exc}. Usando a tela clássica.')
+        return False
+
+
+def _shell_spec(win, tabs: dict):
+    """Widgets mirrored by the shell bridge, plus the actions and extra values QML uses."""
+    widgets = {
+        # top bar
+        'back': 'nav_back_btn', 'forward': 'nav_fwd_btn', 'omni': 'omni_input',
+        'status': 'top_status_dot', 'tidal': 'top_tidal_btn',
+        # sidebar
+        'collapse': 'side_collapse_btn', 'playlists': 'sidebar_playlists_list',
+        'queueLbl': 'sidebar_queue_lbl', 'openLast': 'right_open_last_btn',
+        # player bar
+        'title': 'bottom_title', 'sub': 'bottom_sub', 'shuffle': 'bottom_shuffle_btn',
+        'repeat': 'bottom_repeat_btn', 'fav': 'bottom_fav_btn', 'sleep': 'bottom_sleep_btn',
+        'audio': 'bottom_audio_btn', 'vol': 'bottom_vol_slider', 'quality': 'bottom_quality_pill',
+        'queueBox': 'bottom_queue_box', 'qdot': 'bottom_status_dot', 'speed': 'bottom_speed_pill',
+        'progress': 'bottom_progress', 'qpause': 'bottom_pause_btn',
+    }
+
+    def nav_items():
+        out, last = [], None
+        sections = getattr(win, 'nav_sections', None) or [''] * len(win.nav_buttons)
+        for i, b in enumerate(win.nav_buttons):
+            sec = sections[i] if i < len(sections) else ''
+            out.append({'text': b.text().replace('&&', '&'), 'icon': getattr(b, 'icon_kind', '') or 'home',
+                        'checked': b.isChecked(), 'header': sec if (sec and sec != last) else ''})
+            last = sec
+        return out
+
+    def queue_paused():
+        ev = getattr(win, 'pause_event', None)
+        return bool(ev is not None and ev.is_set())
+
+    def sleep_menu():
+        menu = getattr(win, '_sleep_menu', None)
+        if menu is None:
+            win.bottom_sleep_btn.click()
+            return
+        win._update_sleep_btn()
+        menu.exec(QCursor.pos() - QPoint(0, menu.sizeHint().height() + 8))
+
+    mute_state = {'prev': 0}
+
+    def mute_toggle():
+        sl = win.bottom_vol_slider
+        if sl.value() > 0:
+            mute_state['prev'] = sl.value()
+            sl.setValue(0)
+        else:
+            sl.setValue(mute_state['prev'] or 60)
+
+    def nav(i):
+        i = int(i)
+        if 0 <= i < len(win.nav_buttons):
+            win.nav_buttons[i].click()
+
+    actions = {
+        'home': lambda: win._switch(tabs['home']),
+        'settings': lambda: win._switch(tabs['settings']),
+        'folder': win.pick_download_folder,
+        'refreshPlaylists': win._load_sidebar_tidal_playlists,
+        'nav': nav,
+        'cancelQueue': win.cancel,
+        'sleepMenu': sleep_menu,
+        'muteToggle': mute_toggle,
+        'mini': win.toggle_mini_player,
+        'lyrics': lambda: win._open_now_playing_mode('lyrics'),
+        'fullscreen': win._toggle_now_playing_fullscreen,
+    }
+    values = {
+        'nav': nav_items,
+        'compact': lambda: bool(getattr(win, '_side_compact', False)),
+        'queuePaused': queue_paused,
+    }
+    return widgets, actions, values
+
+
+def install_shell(win, icon_factory, line_icon_factory, brand_pixmap, tabs: dict, reduced_motion: bool,
+                  log=print) -> bool:
+    """Replace the top bar, the sidebar contents and the player bar with QML views.
+
+    The classic widgets stay alive (hidden) as the state holders; on any failure nothing is
+    swapped and the classic bars stay. Returns True when the QML bars are in place.
+    """
+    try:
+        from .bridge import NowPlayingBridge, PixmapProvider, WidgetsBridge
+
+        provider = getattr(win, '_quick_provider', None)
+        if provider is None:
+            provider = PixmapProvider(icon_factory, line_icon_factory)
+        else:
+            provider._line_icon_factory = line_icon_factory
+        np = getattr(win, '_np_bridge', None) or NowPlayingBridge(win, provider)
+        if brand_pixmap is not None:
+            provider.set_pixmap('brand', brand_pixmap)
+        widgets, actions, values = _shell_spec(win, tabs)
+        shell = WidgetsBridge(win, provider, widgets, actions, values, poll_ms=250)
+        ctx = {'shell': shell, 'np': np, 'zmReducedMotion': bool(reduced_motion)}
+
+        views = {}
+        for key, qml, size in (('top', 'TopBar.qml', (320, 40)), ('side', 'Sidebar.qml', (60, 200)),
+                               ('bottom', 'PlayerBar.qml', (320, 60))):
+            v = _make_view(provider, ctx, qml, log, transparent=True, min_size=size)
+            if v is None:
+                for done in views.values():
+                    done.deleteLater()
+                return False
+            views[key] = v
+
+        # top bar: same slot in the window layout, same fixed height
+        outer = win._outer_layout
+        top_classic = win._topbar_frame
+        views['top'].setFixedHeight(top_classic.height() or 52)
+        outer.replaceWidget(top_classic, views['top'])
+        top_classic.hide()
+        win._classic_topbar = top_classic
+        win._topbar_frame = views['top']   # _switch hides/shows it on the Now Playing screen
+
+        # sidebar: the frame (width, compact mode, visibility) stays; only its contents change
+        side_scroll = win._side_scroll
+        win._sidebar_frame.layout().replaceWidget(side_scroll, views['side'])
+        side_scroll.hide()
+
+        # player bar
+        bottom_classic = win._bottombar_frame
+        views['bottom'].setFixedHeight(80)
+        outer.replaceWidget(bottom_classic, views['bottom'])
+        bottom_classic.hide()
+        win._bottombar_frame = views['bottom']
+        win._classic_bottombar = bottom_classic
+
+        win._quick_provider = provider
+        win._np_bridge = np
+        win._shell_bridge = shell
+        win._shell_views = views
+        if np.parent() is win and getattr(win, '_np_quick', None) is None:
+            np.refresh()
+        shell.set_active(True)
+        return True
+    except Exception as exc:  # never block the app because of the new UI
+        log(f'Barras Qt Quick indisponíveis: {exc}. Usando as barras clássicas.')
         return False
 
 

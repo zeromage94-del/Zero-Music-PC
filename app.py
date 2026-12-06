@@ -70,7 +70,7 @@ from library_tools import LibraryIndex, analyze_library, plan_downloads, quarant
 from track_metadata import format_duration, missing_fields, read_track_metadata, recover_file_metadata
 import ui_motion
 import ui_qol
-from quick_ui.host import install_now_playing, quick_ui_enabled
+from quick_ui.host import install_now_playing, install_shell, quick_ui_enabled
 from playback_engine import (
     LoudnessCache, SleepTimer, SPEED_STEPS, StallGuard, clamp_gains, combine_filters, crossfade_gains,
     crossfade_start_ms, effective_fade_ms, eq_filter, loudnorm_cmd, next_index, normalization_gain,
@@ -4420,6 +4420,7 @@ class MainWindow(QMainWindow):
         side_inner = QWidget()
         side_scroll.setWidget(side_inner)
         aside_l.addWidget(side_scroll)
+        self._side_scroll = side_scroll
         side = QVBoxLayout(side_inner)
         self._side_layout = side
         side.setContentsMargins(10, 12, 10, 12)
@@ -4450,6 +4451,7 @@ class MainWindow(QMainWindow):
         self.nav_buttons: list[QPushButton] = []
         self.nav_indices: list[int] = []
         self.nav_views: list[str | None] = []
+        self.nav_sections: list[str] = []
         nav_sections = [
             ('', [('Início', TAB_HOME, None, 'home'), ('Explorar TIDAL', TAB_EXPLORE, None, 'explore'),
                   ('Rádio', TAB_RADIO, None, 'radio')]),
@@ -4485,6 +4487,7 @@ class MainWindow(QMainWindow):
                 self.nav_buttons.append(b)
                 self.nav_indices.append(tab_idx)
                 self.nav_views.append(view)
+                self.nav_sections.append(sec_title)
 
         pl_row = QHBoxLayout()
         pl_hdr = QLabel('PLAYLISTS TIDAL')
@@ -4546,6 +4549,7 @@ class MainWindow(QMainWindow):
         bottombar = QFrame()
         bottombar.setObjectName('bottombar')
         bottombar.setFixedHeight(78)
+        self._bottombar_frame = bottombar
         bb = QHBoxLayout(bottombar)
         bb.setContentsMargins(16, 6, 16, 6)
         bb.setSpacing(16)
@@ -4743,6 +4747,7 @@ class MainWindow(QMainWindow):
         self.bottom_sleep_btn.setIconSize(QSize(18, 18))
         self.bottom_sleep_btn.setToolTip('Timer para dormir')
         sleep_menu = QMenu(self.bottom_sleep_btn)
+        self._sleep_menu = sleep_menu
         for txt, mins in (('15 minutos', 15), ('30 minutos', 30), ('45 minutos', 45), ('1 hora', 60), ('1h30', 90),
                           ('Fim da faixa atual', -1), ('Desligar timer', 0)):
             act = sleep_menu.addAction(txt)
@@ -4827,11 +4832,25 @@ class MainWindow(QMainWindow):
                 reduced_motion=ui_motion.reduced_motion(),
                 log=self._log,
             )
+            install_shell(
+                self,
+                icon_factory=lambda kind, color, size: _make_player_icon(kind, color, size).pixmap(size, size),
+                line_icon_factory=lambda kind, color, size: _make_line_icon(kind, color, size),
+                brand_pixmap=_make_brand_mark(60),
+                tabs={'home': TAB_HOME, 'settings': TAB_SETTINGS},
+                reduced_motion=ui_motion.reduced_motion(),
+                log=self._log,
+            )
         self.setAcceptDrops(True)
         if qa_inst is not None:
             qa_inst.applicationStateChanged.connect(self._on_app_state_changed)
 
     def _focus_omnibar(self):
+        views = getattr(self, '_shell_views', None)
+        if views:   # the Qt Quick top bar has its own field, synced with omni_input
+            views['top'].setFocus(Qt.ShortcutFocusReason)
+            self._shell_bridge.request_focus('omni')
+            return
         self.omni_input.setFocus(Qt.ShortcutFocusReason)
         self.omni_input.selectAll()
 
@@ -8725,6 +8744,11 @@ class MainWindow(QMainWindow):
         from PySide6.QtWidgets import QTextEdit
         if isinstance(fw, (QLineEdit, QPlainTextEdit, QTextEdit)):
             return
+        qw = getattr(fw, 'quickWindow', None)
+        if callable(qw):   # typing in a Qt Quick text field
+            item = qw().activeFocusItem() if qw() is not None else None
+            if item is not None and 'TextInput' in item.metaObject().className():
+                return
         self._toggle_play_pause()
 
     def _toggle_os_fullscreen(self):
