@@ -74,7 +74,13 @@ class MainWindowQolTest(unittest.TestCase):
             # Ctrl+K focuses the omnibar
             w._focus_omnibar()
             qa.processEvents()
-            self.assertTrue(w.omni_input.hasFocus() or qa.focusWidget() is w.omni_input)
+            views = getattr(w, '_shell_views', None)
+            if views:   # Qt Quick top bar: its own field (synced with omni_input) gets the focus
+                item = views['top'].quickWindow().activeFocusItem()
+                self.assertIsNotNone(item)
+                self.assertIn('TextInput', item.metaObject().className())
+            else:
+                self.assertTrue(w.omni_input.hasFocus() or qa.focusWidget() is w.omni_input)
 
             # Copied link -> banner offer -> accepted -> link lands in the download box
             qa.clipboard().setText('https://open.spotify.com/album/abc123XYZ')

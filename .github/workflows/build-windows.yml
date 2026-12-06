@@ -39,6 +39,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Write-Error "Testes unitarios falharam"; exit $LASTEXITCODE }
           python stress_test_zero_music.py
           if ($LASTEXITCODE -ne 0) { Write-Error "Stress test falhou"; exit $LASTEXITCODE }
+      - name: Playlist real (Spotify) - previa, download e tags
+        run: |
+          python real_playlist_check.py
+          if ($LASTEXITCODE -ne 0) { Write-Error "Teste com playlist real falhou"; exit $LASTEXITCODE }
       - name: Capturas da interface (4 resolucoes)
         if: always() && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/claude/')
         shell: bash
@@ -61,7 +65,7 @@ jobs:
           }
       - uses: actions/upload-artifact@v4
         with:
-          name: ZeroMusic-v1.5.1-Windows-x64
+          name: ZeroMusic-v1.5.2-Windows-x64
           path: release/ZeroMusic_*
       - name: Publicar Release (tag v* ou execução manual com release_tag)
         if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
@@ -75,8 +79,13 @@ jobs:
           body: |
             **Zero Music para Windows x64**
 
-            - `ZeroMusic_Setup_v1.5.1_Windows_x64.exe`: instalador (não exige administrador)
-            - `ZeroMusic_Portatil_v1.5.1_Windows_x64.zip`: versão portátil, é só extrair e abrir `ZeroMusic.exe`
+            - `ZeroMusic_Setup_v1.5.2_Windows_x64.exe`: instalador (não exige administrador)
+            - `ZeroMusic_Portatil_v1.5.2_Windows_x64.zip`: versão portátil, é só extrair e abrir `ZeroMusic.exe`
+
+            Novidades da v1.5.2:
+            - Nova interface em Qt Quick em todas as telas (Tocando agora, barras, Início, Rádio, Explorar, Biblioteca, Downloads, Histórico e Configurações): preto, grafite e dourado, vidro discreto, fundo pelas cores da capa e animações que acompanham a taxa do monitor. Nenhuma função foi removida.
+            - A interface clássica continua disponível: Configurações › "Nova interface" (ou variável ZM_CLASSIC_UI=1).
+            - Antes do release, a leitura de uma playlist real do Spotify foi testada (313 faixas, todas com título e artista). O download pelo YouTube não pôde ser conferido no servidor de build, porque o YouTube bloqueia esse tipo de servidor. O motor de download não mudou nesta versão.
 
             Novidades da v1.5.1:
             - Todos os botões, caixas de seleção e listas agora usam ícones vetoriais nítidos (sem emoji), que acompanham a cor do texto e a escala do Windows.
