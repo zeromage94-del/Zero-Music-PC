@@ -70,7 +70,7 @@ from library_tools import LibraryIndex, analyze_library, plan_downloads, quarant
 from track_metadata import format_duration, missing_fields, read_track_metadata, recover_file_metadata
 import ui_motion
 import ui_qol
-from quick_ui.host import install_now_playing, install_shell, quick_ui_enabled
+from quick_ui.host import install_now_playing, install_pages, install_shell, quick_ui_enabled
 from playback_engine import (
     LoudnessCache, SleepTimer, SPEED_STEPS, StallGuard, clamp_gains, combine_filters, crossfade_gains,
     crossfade_start_ms, effective_fade_ms, eq_filter, loudnorm_cmd, next_index, normalization_gain,
@@ -4841,6 +4841,12 @@ class MainWindow(QMainWindow):
                 reduced_motion=ui_motion.reduced_motion(),
                 log=self._log,
             )
+            install_pages(
+                self,
+                tabs={'home': TAB_HOME, 'radio': TAB_RADIO, 'explore': TAB_EXPLORE},
+                reduced_motion=ui_motion.reduced_motion(),
+                log=self._log,
+            )
         self.setAcceptDrops(True)
         if qa_inst is not None:
             qa_inst.applicationStateChanged.connect(self._on_app_state_changed)
@@ -5785,6 +5791,7 @@ class MainWindow(QMainWindow):
         b_home.setObjectName('chip')
         b_home.clicked.connect(self.explore_load_home)
         chips_row.addWidget(b_home)
+        self.explore_chip_btns = [b_home]
         curation_cats = [
             ('🎹 Eletrônica', 'eletronica', 'Eletrônica Global'),
             ('🎸 Rock && Indie', 'rock_indie', 'Rock & Indie'),
@@ -5799,6 +5806,7 @@ class MainWindow(QMainWindow):
             ch.setObjectName('chip')
             ch.clicked.connect(lambda _=False, s=slug, td=title_disp: self.explore_load_curated(s, td))
             chips_row.addWidget(ch)
+            self.explore_chip_btns.append(ch)
         chips_row.addStretch()
         layout.addLayout(chips_row)
 
@@ -5859,7 +5867,8 @@ class MainWindow(QMainWindow):
         b_dl = ZButton('⬇ Baixar Selecionadas (FLAC)')
         b_dl.setObjectName('chip')
         b_dl.clicked.connect(self.explore_download_selected)
-        for btn in (b_play_all, b_shuf, b_sim, b_chk_toggle, b_dl):
+        self.explore_hero_btns = [b_play_all, b_shuf, b_sim, b_chk_toggle, b_dl]
+        for btn in self.explore_hero_btns:
             h_btns.addWidget(btn)
         h_btns.addStretch()
         ht.addLayout(h_btns)

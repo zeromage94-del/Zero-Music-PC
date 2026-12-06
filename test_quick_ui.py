@@ -240,6 +240,81 @@ class NowPlayingQuickTest(unittest.TestCase):
                 for p in patches:
                     p.stop()
 
+    def test_pages_home_radio_explore(self):
+        from PySide6.QtGui import QColor, QIcon, QPixmap
+        from PySide6.QtWidgets import QApplication
+        import app as mlm
+        qa = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            w, patches = _window(tmp, mlm)
+            try:
+                w.resize(1280, 800)
+                w.show()
+                qa.processEvents()
+                self.assertEqual(sorted(w._page_views), ['explore', 'home', 'radio'])
+
+                # Início: shelves mirror the classic card rows; a click = the same itemClicked
+                home = w._page_bridges['home']
+                hdr, lst = w.home_sections['recent']
+                w._home_card(lst, 'Faixa H', 'Artista H', {'kind': 'x'})
+                hdr.setVisible(True)
+                lst.setVisible(True)
+                home.refresh()
+                sec = home.state['sec.recent']
+                self.assertEqual(sec['items'][0]['text'], 'Faixa H\nArtista H')
+                self.assertTrue(sec['items'][0]['icon'].startswith('image://zm/'))
+                self.assertIn('recent', [x['key'] for x in home.state['sections']])
+                with patch.object(w, '_on_home_card_clicked') as clicked:
+                    lst.itemClicked.disconnect()
+                    lst.itemClicked.connect(clicked)
+                    home.activateItem('sec.recent', 0)
+                    clicked.assert_called_once()
+
+                # Rádio uses the same shelves screen
+                w.refresh_radio()
+                radio = w._page_bridges['radio']
+                radio.refresh()
+                self.assertEqual(radio.state['headline'], 'Rádio')
+                self.assertGreater(len(radio.state['sec.genres']['items']), 0)
+
+                # Explorar: track table mirrored; check / play go through the classic table
+                tracks = [{'title': f'T{i}', 'artist': 'A', 'album': 'B', 'quality': 'LOSSLESS'} for i in range(5)]
+                with patch.object(w, '_load_thumb_async', lambda *a, **k: None):
+                    w._populate_explore_table(tracks, hero_title='Lista X', hero_badge='PLAYLIST TIDAL')
+                pm = QPixmap(36, 36)
+                pm.fill(QColor('#225588'))
+                w.explore_table.item(0, 0).setIcon(QIcon(pm))
+                ex = w._page_bridges['explore']
+                ex.refresh()
+                rows = ex.state['tracks']['rows']
+                self.assertEqual(len(rows), 5)
+                self.assertEqual(rows[1]['cells'][1], 'T1')
+                self.assertTrue(rows[0]['icon'].startswith('image://zm/tb.tracks.0/'))
+                self.assertTrue(rows[2]['checked'])
+                ex.toggleCheck('tracks', 2)
+                self.assertEqual(w.explore_table.item(2, 0).checkState(), mlm.Qt.Unchecked)
+                with patch.object(w, '_play_explore_row') as play:
+                    ex.activateRow('tracks', 3)
+                    play.assert_called_once_with(3)
+                self.assertEqual(ex.state['heroTitle']['text'], 'Lista X')
+                self.assertEqual(len(ex.state['chips']), len(w.explore_chip_btns))
+                with patch.object(w, 'explore_load_curated') as cur:
+                    ex.runWith('chip', 1)
+                    cur.assert_called_once()
+                with patch.object(w, 'explore_search_tidal') as search:
+                    w.explore_search_input.returnPressed.disconnect()
+                    w.explore_search_input.returnPressed.connect(search)
+                    ex.setText('exSearch', 'jazz')
+                    ex.submit('exSearch')
+                    search.assert_called_once()
+                    self.assertEqual(w.explore_search_input.text(), 'jazz')
+            finally:
+                w.close()
+                w.deleteLater()
+                qa.processEvents()
+                for p in patches:
+                    p.stop()
+
     def test_classic_screen_when_disabled(self):
         from PySide6.QtWidgets import QApplication
         import app as mlm
