@@ -70,6 +70,7 @@ from library_tools import LibraryIndex, analyze_library, plan_downloads, quarant
 from track_metadata import format_duration, missing_fields, read_track_metadata, recover_file_metadata
 import ui_motion
 import ui_qol
+from quick_ui.host import install_now_playing, quick_ui_enabled
 from playback_engine import (
     LoudnessCache, SleepTimer, SPEED_STEPS, StallGuard, clamp_gains, combine_filters, crossfade_gains,
     crossfade_start_ms, effective_fade_ms, eq_filter, loudnorm_cmd, next_index, normalization_gain,
@@ -4819,6 +4820,13 @@ class MainWindow(QMainWindow):
             if view is not None:
                 self._empty_states[key] = ui_qol.EmptyState(view)
         self._update_empty_states()
+        if quick_ui_enabled(self.settings):
+            install_now_playing(
+                self,
+                icon_factory=lambda kind, color, size: _make_player_icon(kind, color, size).pixmap(size, size),
+                reduced_motion=ui_motion.reduced_motion(),
+                log=self._log,
+            )
         self.setAcceptDrops(True)
         if qa_inst is not None:
             qa_inst.applicationStateChanged.connect(self._on_app_state_changed)
@@ -5698,6 +5706,12 @@ class MainWindow(QMainWindow):
         self.clip_links_chk.toggled.connect(
             lambda on: self.settings.setValue('detectClipboardLinks', 'true' if on else 'false'))
         play.addWidget(self.clip_links_chk)
+
+        self.quick_ui_chk = ZCheckBox('Nova interface acelerada pela placa de vídeo (Qt Quick) — aplica ao reabrir o programa')
+        self.quick_ui_chk.setChecked(quick_ui_enabled(self.settings))
+        self.quick_ui_chk.setToolTip('Desligue para voltar às telas clássicas. Nenhuma função muda: downloads, fila, player e logins são os mesmos.')
+        self.quick_ui_chk.toggled.connect(lambda on: self.settings.setValue('quickUi', 'true' if on else 'false'))
+        play.addWidget(self.quick_ui_chk)
         hint = QLabel('Atalhos: Ctrl+K busca • F1 lista de atalhos • Ctrl+Shift+D modo diagnóstico • '
                       'solte links de música na janela para adicioná-los')
         hint.setObjectName('sub')
@@ -8220,6 +8234,9 @@ class MainWindow(QMainWindow):
                     lbl.setText(txt)
 
         new_rgb = (r_bg, g_bg, b_bg)
+        bridge = getattr(self, '_np_bridge', None)
+        if bridge is not None:
+            bridge.on_cover(pix if not pix.isNull() else None, (min(200, int(r_bg * 1.6)), min(200, int(g_bg * 1.6)), min(200, int(b_bg * 1.6))))
         blur_path = getattr(self, '_np_blur_bg_path', '')
         if blur_path and hasattr(self, 'now_playing_page'):
             # Capa desfocada ao fundo da tela de letras/player (escurecida para manter a leitura)
@@ -9223,12 +9240,18 @@ class MainWindow(QMainWindow):
             self.np_waveform.set_progress(pos_ms, dur)
         if hasattr(self, 'np_lyrics_view') and self.np_lyrics_view.isVisible():
             self.np_lyrics_view.update_position(pos_ms)
+        bridge = getattr(self, '_np_bridge', None)
+        if bridge is not None:
+            bridge.on_position(pos_ms, dur)
 
     def _on_player_dur(self, dur_ms: int):
         d = max(0, dur_ms)
         self.player_slider.setRange(0, d)
         if hasattr(self, 'bottom_seek_slider'):
             self.bottom_seek_slider.setRange(0, d)
+        bridge = getattr(self, '_np_bridge', None)
+        if bridge is not None:
+            bridge.on_position(self.player.position(), d)
 
     def _on_player_state(self, state):
         is_playing = (state == QMediaPlayer.PlayingState)
@@ -9243,6 +9266,9 @@ class MainWindow(QMainWindow):
             self.np_waveform.set_playing(is_playing)
         if hasattr(self, 'np_lyrics_view'):
             self.np_lyrics_view.set_playing(is_playing, self.player.position())
+        bridge = getattr(self, '_np_bridge', None)
+        if bridge is not None:
+            bridge.on_playing(is_playing, self.player.position())
         self._refresh_live_dots()
 
     def _on_player_media_status(self, status):
@@ -10924,7 +10950,13 @@ def main():
         from tidal_engine import _make_tidal_api
         with ThreadPoolExecutor(max_workers=4) as pool:
             list(pool.map(lambda _: _make_tidal_api('test', '1', 'BR').session.close(), range(4)))
-        print(f'Music Library Manager - Qt {QApplication.applicationVersion() or "6.12.0"} - importacoes OK')
+        from quick_ui.host import check_qml_files
+        _qa_chk = QApplication.instance() or QApplication(sys.argv)
+        qml_errors = check_qml_files()
+        if qml_errors:
+            print('QML com erro: ' + ' | '.join(qml_errors))
+            sys.exit(3)
+        print(f'Music Library Manager - Qt {QApplication.applicationVersion() or "6.12.0"} - importacoes OK (QML OK)')
         return
     _install_crash_logger()
     log_perf('APP_START', frozen=getattr(sys, 'frozen', False), pid=os.getpid())
