@@ -70,7 +70,7 @@ from library_tools import LibraryIndex, analyze_library, plan_downloads, quarant
 from track_metadata import format_duration, missing_fields, read_track_metadata, recover_file_metadata
 import ui_motion
 import ui_qol
-from quick_ui.host import install_now_playing, install_pages, install_shell, quick_ui_enabled
+from quick_ui.host import install_forms, install_now_playing, install_pages, install_shell, quick_ui_enabled
 from playback_engine import (
     LoudnessCache, SleepTimer, SPEED_STEPS, StallGuard, clamp_gains, combine_filters, crossfade_gains,
     crossfade_start_ms, effective_fade_ms, eq_filter, loudnorm_cmd, next_index, normalization_gain,
@@ -4844,6 +4844,13 @@ class MainWindow(QMainWindow):
             install_pages(
                 self,
                 tabs={'home': TAB_HOME, 'radio': TAB_RADIO, 'explore': TAB_EXPLORE},
+                reduced_motion=ui_motion.reduced_motion(),
+                log=self._log,
+            )
+            install_forms(
+                self,
+                tabs={'downloads': TAB_DOWNLOADS, 'history': TAB_HISTORY, 'settings': TAB_SETTINGS,
+                      'library': TAB_LIBRARY},
                 reduced_motion=ui_motion.reduced_motion(),
                 log=self._log,
             )

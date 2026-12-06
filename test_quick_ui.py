@@ -251,7 +251,8 @@ class NowPlayingQuickTest(unittest.TestCase):
                 w.resize(1280, 800)
                 w.show()
                 qa.processEvents()
-                self.assertEqual(sorted(w._page_views), ['explore', 'home', 'radio'])
+                for key in ('explore', 'home', 'radio'):
+                    self.assertIn(key, w._page_views)
 
                 # Início: shelves mirror the classic card rows; a click = the same itemClicked
                 home = w._page_bridges['home']
@@ -308,6 +309,69 @@ class NowPlayingQuickTest(unittest.TestCase):
                     ex.submit('exSearch')
                     search.assert_called_once()
                     self.assertEqual(w.explore_search_input.text(), 'jazz')
+            finally:
+                w.close()
+                w.deleteLater()
+                qa.processEvents()
+                for p in patches:
+                    p.stop()
+
+    def test_form_pages_mirror_classic_layouts(self):
+        from PySide6.QtWidgets import QApplication, QTableWidgetItem
+        import app as mlm
+        qa = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            w, patches = _window(tmp, mlm)
+            try:
+                w.resize(1280, 800)
+                w.show()
+                qa.processEvents()
+                for key in ('downloads', 'history', 'settings', 'library'):
+                    self.assertIn(key, w._page_views, key)
+
+                def find(bridge, widget):
+                    return next(k for k, v in bridge._widgets.items() if v is widget)
+
+                # Configurações: every check box of the classic page is there and toggles the real one
+                st = w._page_bridges['settings']
+                wid = find(st, w.quick_ui_chk)
+                st.refresh()
+                self.assertEqual(st.state[wid]['text'], w.quick_ui_chk.text())
+                before = w.quick_ui_chk.isChecked()
+                st.click(wid)
+                self.assertNotEqual(w.quick_ui_chk.isChecked(), before)
+                st.click(wid)
+
+                # Downloads: the links box writes into the classic editor; combos select the same index
+                dl = w._page_bridges['downloads']
+                links = find(dl, w.links)
+                dl.setText(links, 'https://tidal.com/album/1')
+                self.assertEqual(w.links.toPlainText(), 'https://tidal.com/album/1')
+                combos = [k for k, v in dl._widgets.items() if hasattr(v, 'setCurrentIndex') and hasattr(v, 'itemText')]
+                self.assertTrue(combos)
+                cb = dl._widgets[combos[0]]
+                if cb.count() > 1:
+                    dl.selectIndex(combos[0], 1)
+                    self.assertEqual(cb.currentIndex(), 1)
+
+                # Histórico: filter rows hidden by the classic filter are hidden in QML too
+                hs = w._page_bridges['history']
+                t = w.history_table
+                t.setRowCount(3)
+                for r in range(3):
+                    for c in range(t.columnCount()):
+                        t.setItem(r, c, QTableWidgetItem(f'r{r}c{c}'))
+                t.setRowHidden(1, True)
+                tid = find(hs, t)
+                hs.refresh()
+                self.assertEqual([x['row'] for x in hs.state[tid]['rows']], [0, 2])
+                self.assertFalse(hs.state[tid]['rows'][0]['checkable'])
+                empty_key = f'empty.{tid}'
+                self.assertIn(empty_key, hs.state)
+
+                # the page tree keeps the classic order and the static structure stays out of `state`
+                self.assertTrue(hs.tree)
+                self.assertNotIn('tree', hs.state)
             finally:
                 w.close()
                 w.deleteLater()

@@ -41,7 +41,7 @@ RunPython -m PyInstaller --noconfirm --clean --onedir --windowed --name ZeroMusi
 $bin = Join-Path $root 'dist/ZeroMusic'
 $internal = Join-Path $bin '_internal'
 if (-not (Test-Path (Join-Path $bin 'ZeroMusic.exe'))) { throw 'Ausente: ZeroMusic.exe' }
-foreach ($qml in @('NowPlaying.qml', 'PlayerBar.qml', 'Sidebar.qml', 'TopBar.qml', 'Shelves.qml', 'Explore.qml', 'ZmCard.qml', 'ZmIconButton.qml')) {
+foreach ($qml in @('NowPlaying.qml', 'PlayerBar.qml', 'Sidebar.qml', 'TopBar.qml', 'Shelves.qml', 'Explore.qml', 'Form.qml', 'ZmNode.qml', 'ZmCard.qml', 'ZmIconButton.qml')) {
   if (-not (Test-Path (Join-Path $internal "quick_ui/qml/$qml"))) { throw "Ausente: tela QML quick_ui/qml/$qml" }
 }
 

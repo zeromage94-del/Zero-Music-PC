@@ -431,7 +431,9 @@ class WidgetsBridge(QObject):
     """
 
     stateChanged = Signal()
+    keysChanged = Signal('QStringList')   # which entries of `state` changed (lists use it)
     focusRequested = Signal(str)
+    treeChanged = Signal()
 
     def __init__(self, host, provider: PixmapProvider, widgets: dict, actions: dict | None = None,
                  values: dict | None = None, poll_ms: int = 200):
@@ -443,8 +445,10 @@ class WidgetsBridge(QObject):
         self._values = dict(values or {})
         self._state: dict = {}
         self._lw_cache: dict = {}
+        self._tree: dict = {}
         self._tbl_ver: dict = {}      # table name -> change counter (bumped by its model's signals)
         self._tbl_cache: dict = {}    # table name -> (version, rows)
+        self._tbl_vis: dict = {}      # table name -> ((version, hidden rows), visible rows)
         self._timer = QTimer(self)
         self._timer.setInterval(poll_ms)
         self._timer.timeout.connect(self.refresh)
@@ -467,7 +471,11 @@ class WidgetsBridge(QObject):
         ref = self._widgets.get(name)
         if ref is None:
             return None
-        return ref() if callable(ref) else getattr(self._host, ref, None)
+        if isinstance(ref, str):
+            return getattr(self._host, ref, None)
+        if isinstance(ref, QObject):
+            return ref
+        return ref() if callable(ref) else None
 
     def _describe(self, name, w) -> dict:
         from PySide6.QtWidgets import (QAbstractButton, QAbstractSlider, QComboBox, QLabel, QLineEdit,
@@ -488,10 +496,15 @@ class WidgetsBridge(QObject):
             d.update(value=w.value(), min=w.minimum(), max=w.maximum())
         elif isinstance(w, QProgressBar):
             d.update(value=w.value(), min=w.minimum(), max=w.maximum(), text=w.text())
+        elif hasattr(w, 'stepBy') and hasattr(w, 'value'):   # spin boxes
+            d.update(text=str(w.value()), value=w.value())
         elif isinstance(w, QLineEdit):
             d.update(text=w.text(), placeholder=_strip_symbol(w.placeholderText()))
         elif isinstance(w, QPlainTextEdit):
-            d.update(text=w.toPlainText(), placeholder=w.placeholderText())
+            txt = w.toPlainText()
+            if w.isReadOnly() and w.blockCount() > 300:   # logs: the last lines are enough on screen
+                txt = '\n'.join(txt.split('\n')[-300:])
+            d.update(text=txt, placeholder=w.placeholderText())
         elif isinstance(w, QComboBox):
             d.update(text=w.currentText(), index=w.currentIndex(),
                      items=[w.itemText(i) for i in range(w.count())])
@@ -516,7 +529,7 @@ class WidgetsBridge(QObject):
                 self._lw_cache[name] = (sig, items)
             d.update(items=items, current=w.currentRow())
         elif isinstance(w, QTableWidget):
-            d.update(rows=self._table_rows(name, w), current=w.currentRow(),
+            d.update(rows=self._visible_rows(name, w), current=w.currentRow(), total=w.rowCount(),
                      headers=[(w.horizontalHeaderItem(c).text() if w.horizontalHeaderItem(c) else '')
                               for c in range(w.columnCount())])
         if hasattr(w, '_pulsing'):
@@ -552,7 +565,8 @@ class WidgetsBridge(QObject):
             first = w.item(r, 0)
             icon_url, checkable, checked = '', False, False
             if first is not None:
-                checkable = bool(first.flags() & _Qt.ItemIsUserCheckable)
+                # QTableWidgetItem is user-checkable by default: only a real check state counts
+                checkable = bool(first.flags() & _Qt.ItemIsUserCheckable) and first.data(_Qt.CheckStateRole) is not None
                 checked = first.checkState() == _Qt.Checked
                 ic = first.icon()
                 if not ic.isNull():
@@ -562,9 +576,24 @@ class WidgetsBridge(QObject):
                     self._provider.set_pixmap(key, pm)
                     icon_url = f'image://zm/{key}/{pm.cacheKey()}'
             rows.append({'cells': cells, 'icon': icon_url, 'checkable': checkable, 'checked': checked,
-                         'tip': first.toolTip() if first is not None else ''})
+                         'tip': first.toolTip() if first is not None else '', 'row': r})
         self._tbl_cache[name] = (ver, rows)
         return rows
+
+    def _visible_rows(self, name, w) -> list:
+        """Rows not hidden by the screen's own filter (setRowHidden does not touch the model)."""
+        rows = self._table_rows(name, w)
+        hidden = tuple(r for r in range(len(rows)) if w.isRowHidden(r))
+        if not hidden:
+            return rows
+        key = (self._tbl_cache[name][0], hidden)
+        cached = self._tbl_vis.get(name)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        hs = set(hidden)
+        out = [row for row in rows if row['row'] not in hs]
+        self._tbl_vis[name] = (key, out)
+        return out
 
     @Slot()
     def refresh(self):
@@ -583,13 +612,31 @@ class WidgetsBridge(QObject):
             self._timer.stop()
             return
         if snap != self._state:
+            old = self._state
             self._state = snap
+            changed = [k for k in snap if snap[k] != old.get(k)]
             self.stateChanged.emit()
+            if changed:
+                self.keysChanged.emit(changed)
 
     def _get_state(self):
         return self._state
 
     state = Property('QVariantMap', _get_state, notify=stateChanged)
+
+    @Slot(str, result='QVariant')
+    def get(self, name):
+        return self._state.get(name)
+
+    def set_tree(self, tree: dict):
+        """Static structure of a mirrored form page (kept out of `state`, which changes often)."""
+        self._tree = tree
+        self.treeChanged.emit()
+
+    def _get_tree(self):
+        return self._tree
+
+    tree = Property('QVariantMap', _get_tree, notify=treeChanged)
 
     # --- actions -----------------------------------------------------------------------------
     @Slot(str)

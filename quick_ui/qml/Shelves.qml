@@ -12,6 +12,7 @@ Item {
     readonly property bool reducedMotion: typeof zmReducedMotion !== "undefined" && zmReducedMotion
     readonly property var st: page.state
     function w(name) { return st[name] || ({}) }
+    ZmModel { id: sectionsModel; bridge: page; key: "sections" }
     readonly property int cardSize: st.cardSize || 168
     readonly property bool roundArtists: !!st.roundArtists
 
@@ -81,12 +82,13 @@ Item {
 
             // ---- shelves ------------------------------------------------------------------------
             Repeater {
-                model: root.st.sections || []
+                model: sectionsModel.value
                 delegate: ColumnLayout {
                     id: shelf
                     required property var modelData
                     readonly property var lst: root.st["sec." + modelData.key] || ({})
-                    readonly property var items: lst.items || []
+                    ZmModel { id: itemsModel; bridge: page; key: "sec." + shelf.modelData.key; field: "items" }
+                    readonly property var items: itemsModel.value
                     visible: lst.visible !== false && items.length > 0
                     Layout.fillWidth: true
                     Layout.topMargin: 18

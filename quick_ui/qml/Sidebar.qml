@@ -12,6 +12,8 @@ Item {
     readonly property var st: shell.state
     readonly property bool compact: !!st.compact
     function w(name) { return st[name] || ({}) }
+    ZmModel { id: navModel; bridge: shell; key: "nav" }
+    ZmModel { id: plModel; bridge: shell; key: "playlists"; field: "items" }
     function hex(c) { return c.toString().replace("#", "").slice(-6) }
 
     ColumnLayout {
@@ -58,7 +60,7 @@ Item {
 
         // ---- navigation ------------------------------------------------------------------------
         Repeater {
-            model: root.st.nav || []
+            model: navModel.value
             delegate: ColumnLayout {
                 id: navEntry
                 required property var modelData
@@ -156,7 +158,7 @@ Item {
             clip: true
             spacing: 2
             boundsBehavior: Flickable.StopAtBounds
-            model: (w("playlists").items || [])
+            model: plModel.value
             delegate: Rectangle {
                 id: plItem
                 required property var modelData

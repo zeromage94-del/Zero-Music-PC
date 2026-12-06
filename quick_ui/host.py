@@ -369,6 +369,67 @@ def install_pages(win, tabs: dict, reduced_motion: bool, log=print) -> list[str]
     return done
 
 
+def _form_spec(win, page_widget):
+    """Bridge contents for a mirrored classic form page (see form.py)."""
+    from .form import build_form
+    tree = build_form(page_widget)
+    if tree is None:
+        return None
+    widgets = dict(tree.widgets)
+    empties = {}
+    for es in (getattr(win, '_empty_states', None) or {}).values():
+        for wid, w in tree.widgets.items():
+            if getattr(es, '_view', None) is w:
+                empties[wid] = es
+
+    def empty_value(es):
+        return lambda: {'shown': not es.isHidden(), 'title': es._title.text(), 'hint': es._hint.text(),
+                        'action': es._btn.text(), 'hasAction': not es._btn.isHidden()}
+
+    values = {f'empty.{wid}': empty_value(es) for wid, es in empties.items()}
+
+    def empty_action(wid):
+        es = empties.get(str(wid))
+        if es is not None and not es._btn.isHidden():
+            es._btn.click()
+
+    return widgets, {'emptyAction': empty_action}, values, tree.root
+
+
+def install_forms(win, tabs: dict, reduced_motion: bool, log=print) -> list[str]:
+    """Downloads, Histórico and Configurações as QML views of their own classic layouts."""
+    done: list[str] = []
+    provider = getattr(win, '_quick_provider', None)
+    if provider is None:
+        return done
+    from .bridge import WidgetsBridge
+    win._page_bridges = getattr(win, '_page_bridges', {})
+    win._page_views = getattr(win, '_page_views', {})
+    for key in ('downloads', 'history', 'settings', 'library'):
+        try:
+            if key not in tabs:
+                continue
+            classic = _page_of(win, tabs[key])
+            spec = _form_spec(win, classic)
+            if spec is None:
+                continue
+            widgets, actions, values, root = spec
+            bridge = WidgetsBridge(win, provider, widgets, actions, values, poll_ms=250)
+            bridge.set_tree(root)
+            view = _make_view(provider, {'page': bridge, 'zmReducedMotion': bool(reduced_motion)}, 'Form.qml', log)
+            if view is None:
+                continue
+            _swap_in(classic, view)
+            _VisibilityWatch(view, bridge)
+            bridge.refresh()
+            win._page_bridges[key] = bridge
+            win._page_views[key] = view
+            done.append(key)
+        except Exception as exc:  # never block the app because of the new UI
+            log(f'Tela Qt Quick "{key}" indisponível: {exc}. Usando a tela clássica.')
+    return done
+
+
 def check_qml_files() -> list[str]:
     """Compile every QML screen (imports included) without showing it. Returns the errors.
 

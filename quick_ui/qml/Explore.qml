@@ -13,7 +13,21 @@ Item {
     readonly property bool reducedMotion: typeof zmReducedMotion !== "undefined" && zmReducedMotion
     readonly property var st: page.state
     function w(name) { return st[name] || ({}) }
-    readonly property var tracks: w("tracks").rows || []
+    ZmModel { id: tracksModel; bridge: page; key: "tracks"; field: "rows"
+              onAboutToChange: { root.keepY = list.contentY; root.keepActive = true } }
+    ZmModel { id: mixesModel; bridge: page; key: "mixes" }
+    ZmModel { id: chipsModel; bridge: page; key: "chips" }
+    ZmModel { id: heroBtnsModel; bridge: page; key: "heroBtns" }
+    readonly property var tracks: tracksModel.value
+    property real keepY: 0
+    property bool keepActive: false
+    onTracksChanged: {   // a thumbnail arriving must not send the list back to the top
+        if (keepActive) {
+            keepActive = false
+            var y = keepY
+            Qt.callLater(function () { list.contentY = Math.min(y, Math.max(list.originY, list.contentHeight + list.originY - list.height)) })
+        }
+    }
     readonly property int current: w("tracks").current !== undefined ? w("tracks").current : -1
     readonly property var heroIcons: ["play", "shuffle", "sparkle", "check", "download"]
 
@@ -100,7 +114,7 @@ Item {
                     Layout.fillWidth: true
                     spacing: 8
                     Repeater {
-                        model: root.st.chips || []
+                        model: chipsModel.value
                         delegate: ZmButton {
                             required property var modelData
                             required property int index
@@ -114,7 +128,7 @@ Item {
                 // TIDAL mixes / playlists shelf
                 ListView {
                     id: mixes
-                    visible: root.st.mixesVisible === true && (root.st.mixes || []).length > 0
+                    visible: root.st.mixesVisible === true && mixesModel.value.length > 0
                     Layout.fillWidth: true
                     Layout.preferredHeight: visible ? 214 : 0
                     orientation: ListView.Horizontal
@@ -122,7 +136,7 @@ Item {
                     clip: true
                     topMargin: 8
                     boundsBehavior: Flickable.StopAtBounds
-                    model: root.st.mixes || []
+                    model: mixesModel.value
                     delegate: Item {
                         id: mix
                         required property var modelData
@@ -218,7 +232,7 @@ Item {
                                 Layout.topMargin: 6
                                 spacing: 8
                                 Repeater {
-                                    model: root.st.heroBtns || []
+                                    model: heroBtnsModel.value
                                     delegate: ZmButton {
                                         required property var modelData
                                         required property int index
@@ -256,7 +270,7 @@ Item {
             required property var modelData
             required property int index
             readonly property var c: modelData.cells || []
-            readonly property bool isCurrent: index === root.current
+            readonly property bool isCurrent: modelData.row === root.current
             width: list.width
             height: 56
             radius: 8
@@ -266,8 +280,8 @@ Item {
                 id: rowMa
                 anchors.fill: parent
                 hoverEnabled: true
-                onClicked: page.selectRow("tracks", rowItem.index)
-                onDoubleClicked: page.activateRow("tracks", rowItem.index)
+                onClicked: page.selectRow("tracks", rowItem.modelData.row)
+                onDoubleClicked: page.activateRow("tracks", rowItem.modelData.row)
             }
             RowLayout {
                 anchors.fill: parent
@@ -287,7 +301,7 @@ Item {
                                 visible: rowItem.modelData.checked; source: "image://zm/icon/check/141414" }
                         MouseArea { id: chkMa; anchors.fill: parent; anchors.margins: -6; hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
-                                    onClicked: page.toggleCheck("tracks", rowItem.index) }
+                                    onClicked: page.toggleCheck("tracks", rowItem.modelData.row) }
                     }
                     Text {
                         anchors.centerIn: parent
@@ -316,7 +330,7 @@ Item {
                         Image { anchors.centerIn: parent; width: 16; height: 16; sourceSize: Qt.size(32, 32)
                                 source: "image://zm/icon/play/ffffff" }
                         MouseArea { id: playMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                    onClicked: page.activateRow("tracks", rowItem.index) }
+                                    onClicked: page.activateRow("tracks", rowItem.modelData.row) }
                     }
                 }
                 ColumnLayout {
