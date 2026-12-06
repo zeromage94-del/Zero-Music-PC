@@ -22,13 +22,33 @@ class PixmapProvider(QQuickImageProvider):
     - ``icon/<kind>/<rrggbb>``: the app's own vector icons (same drawing code as the widgets).
     - ``line/<kind>/<rrggbb>``: the sidebar's line icons.
     - ``<key>/<generation>``: a pixmap registered with :meth:`set_pixmap` (e.g. the cover).
+
+    A QML engine takes ownership of (and later deletes) the provider it is given, so every
+    engine gets its own :meth:`sibling`; siblings share the registered pixmaps and factories.
     """
 
-    def __init__(self, icon_factory, line_icon_factory=None):
+    def __init__(self, icon_factory, line_icon_factory=None, _shared=None):
         super().__init__(QQmlImageProviderBase.ImageType.Pixmap)
-        self._icon_factory = icon_factory
-        self._line_icon_factory = line_icon_factory or icon_factory
-        self._pixmaps: dict[str, QPixmap] = {}
+        if _shared is None:
+            _shared = {'pixmaps': {}, 'icon': icon_factory, 'line': line_icon_factory or icon_factory}
+        self._shared = _shared
+        self._pixmaps: dict[str, QPixmap] = _shared['pixmaps']
+
+    @property
+    def _icon_factory(self):
+        return self._shared['icon']
+
+    @property
+    def _line_icon_factory(self):
+        return self._shared['line']
+
+    @_line_icon_factory.setter
+    def _line_icon_factory(self, fn):
+        self._shared['line'] = fn
+
+    def sibling(self) -> 'PixmapProvider':
+        """A provider for one more QML engine, sharing this one's pixmaps and icon factories."""
+        return PixmapProvider(None, None, _shared=self._shared)
 
     def set_pixmap(self, key: str, pix: QPixmap | None):
         if pix is None or pix.isNull():
@@ -423,6 +443,8 @@ class WidgetsBridge(QObject):
         self._values = dict(values or {})
         self._state: dict = {}
         self._lw_cache: dict = {}
+        self._tbl_ver: dict = {}      # table name -> change counter (bumped by its model's signals)
+        self._tbl_cache: dict = {}    # table name -> (version, rows)
         self._timer = QTimer(self)
         self._timer.setInterval(poll_ms)
         self._timer.timeout.connect(self.refresh)
@@ -449,12 +471,19 @@ class WidgetsBridge(QObject):
 
     def _describe(self, name, w) -> dict:
         from PySide6.QtWidgets import (QAbstractButton, QAbstractSlider, QComboBox, QLabel, QLineEdit,
-                                       QListWidget, QPlainTextEdit, QProgressBar)
+                                       QListWidget, QPlainTextEdit, QProgressBar, QTableWidget)
         d = {'visible': not w.isHidden(), 'enabled': w.isEnabled(), 'tip': w.toolTip()}
         if isinstance(w, QAbstractButton):
             d.update(text=_strip_symbol(w.text()), checked=w.isChecked(), checkable=w.isCheckable())
         elif isinstance(w, QLabel):
             d['text'] = w.text()
+            pm = w.pixmap()
+            if pm is not None and not pm.isNull():
+                key = f'lbl.{name}'
+                self._provider.set_pixmap(key, pm)
+                d['pixmap'] = f'image://zm/{key}/{pm.cacheKey()}'
+            else:
+                d['pixmap'] = ''
         elif isinstance(w, QAbstractSlider):
             d.update(value=w.value(), min=w.minimum(), max=w.maximum())
         elif isinstance(w, QProgressBar):
@@ -478,19 +507,64 @@ class WidgetsBridge(QObject):
                     icon_url = ''
                     ic = it.icon()
                     if not ic.isNull():
-                        pm = ic.pixmap(64, 64)
+                        px = max(64, w.iconSize().width())
+                        pm = ic.pixmap(px, px)
                         key = f'lw.{name}.{i}'
                         self._provider.set_pixmap(key, pm)
                         icon_url = f'image://zm/{key}/{pm.cacheKey()}'
                     items.append({'text': it.text(), 'tip': it.toolTip(), 'icon': icon_url, 'row': i})
                 self._lw_cache[name] = (sig, items)
             d.update(items=items, current=w.currentRow())
+        elif isinstance(w, QTableWidget):
+            d.update(rows=self._table_rows(name, w), current=w.currentRow(),
+                     headers=[(w.horizontalHeaderItem(c).text() if w.horizontalHeaderItem(c) else '')
+                              for c in range(w.columnCount())])
         if hasattr(w, '_pulsing'):
             d['pulsing'] = bool(w._pulsing)
         col = getattr(w, '_color', None)
         if col is not None and hasattr(col, 'name'):
             d['color'] = col.name()
         return d
+
+    def _table_rows(self, name, w) -> list:
+        """Rows of a QTableWidget, rebuilt only after its model changed."""
+        if name not in self._tbl_ver:
+            self._tbl_ver[name] = 0
+            m = w.model()
+
+            def bump(*_a, n=name):
+                self._tbl_ver[n] += 1
+            for sig in (m.rowsInserted, m.rowsRemoved, m.dataChanged, m.modelReset, m.layoutChanged,
+                        m.columnsInserted, m.columnsRemoved):
+                sig.connect(bump)
+        ver = self._tbl_ver[name]
+        cached = self._tbl_cache.get(name)
+        if cached is not None and cached[0] == ver:
+            return cached[1]
+        from PySide6.QtCore import Qt as _Qt
+        rows = []
+        cols = w.columnCount()
+        for r in range(w.rowCount()):
+            cells = []
+            for c in range(cols):
+                it = w.item(r, c)
+                cells.append(it.text() if it is not None else '')
+            first = w.item(r, 0)
+            icon_url, checkable, checked = '', False, False
+            if first is not None:
+                checkable = bool(first.flags() & _Qt.ItemIsUserCheckable)
+                checked = first.checkState() == _Qt.Checked
+                ic = first.icon()
+                if not ic.isNull():
+                    px = max(48, w.iconSize().width() * 2)
+                    pm = ic.pixmap(px, px)
+                    key = f'tb.{name}.{r}'
+                    self._provider.set_pixmap(key, pm)
+                    icon_url = f'image://zm/{key}/{pm.cacheKey()}'
+            rows.append({'cells': cells, 'icon': icon_url, 'checkable': checkable, 'checked': checked,
+                         'tip': first.toolTip() if first is not None else ''})
+        self._tbl_cache[name] = (ver, rows)
+        return rows
 
     @Slot()
     def refresh(self):
@@ -576,6 +650,34 @@ class WidgetsBridge(QObject):
         it = w.item(int(row))
         w.setCurrentRow(int(row))
         w.itemClicked.emit(it)
+        self.schedule()
+
+    @Slot(str, int)
+    def selectRow(self, name, row):
+        w = self.widget(name)
+        if w is not None and 0 <= int(row) < w.rowCount():
+            w.setCurrentCell(int(row), 0)
+        self.schedule()
+
+    @Slot(str, int)
+    def toggleCheck(self, name, row):
+        from PySide6.QtCore import Qt as _Qt
+        w = self.widget(name)
+        it = w.item(int(row), 0) if w is not None and 0 <= int(row) < w.rowCount() else None
+        if it is not None and it.flags() & _Qt.ItemIsUserCheckable:
+            it.setCheckState(_Qt.Unchecked if it.checkState() == _Qt.Checked else _Qt.Checked)
+        self.schedule()
+
+    @Slot(str, int)
+    def activateRow(self, name, row):
+        """Same as a double click on the row (the classic tables play / open on double click)."""
+        w = self.widget(name)
+        if w is None or not (0 <= int(row) < w.rowCount()):
+            return
+        r = int(row)
+        w.setCurrentCell(r, 0)
+        # QTableWidget relays doubleClicked to itemDoubleClicked / cellDoubleClicked itself
+        w.doubleClicked.emit(w.model().index(r, 0))
         self.schedule()
 
     def request_focus(self, name: str):

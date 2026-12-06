@@ -50,7 +50,7 @@ def _make_view(provider, context: dict, qml_file: str, log, transparent: bool = 
     else:
         view.setClearColor(QColor('#08080a'))
     view.setMinimumSize(*min_size)
-    view.engine().addImageProvider('zm', provider)
+    view.engine().addImageProvider('zm', provider.sibling())   # the engine owns (and deletes) it
     ctx = view.rootContext()
     for name, value in context.items():
         ctx.setContextProperty(name, value)
