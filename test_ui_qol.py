@@ -121,5 +121,99 @@ class EtaTests(unittest.TestCase):
 
 
 
+class UndoAndEmptyStateTest(unittest.TestCase):
+    def test_undo_and_empty_states(self):
+        from PySide6.QtWidgets import QApplication, QTableWidgetItem
+        import app as mlm
+        qa = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(mlm, 'app_data', lambda: Path(tmp) / 'appdata'), \
+                patch.object(mlm.MainWindow, '_refresh_deps', lambda self, *a, **k: None), \
+                patch.object(mlm.MainWindow, 'add_jobs', lambda self: None), \
+                patch.object(mlm.MainWindow, '_start_next', lambda self: self._update_queue_summary()):
+            w = mlm.MainWindow()
+            w.resize(1280, 800)
+            w.show()
+            qa.processEvents()
+
+            # Empty queue shows a friendly empty state with an action
+            w._update_queue_summary()
+            es = w._empty_states['queue']
+            self.assertFalse(es.isHidden())
+            self.assertEqual(es.title(), 'A fila está vazia')
+
+            def add_waiting(n):
+                for i in range(n):
+                    row = w.table.rowCount()
+                    w.table.insertRow(row)
+                    for col, v in enumerate(['TIDAL', f'Album {i}', 'Max', 'Na fila']):
+                        w.table.setItem(row, col, QTableWidgetItem(v))
+                    w.queue.append(('TIDAL', f'https://tidal.com/album/{i}', row, Path(tmp), True, 'Max', 'flat_artist', 0, f'Album {i}'))
+                w._update_queue_summary()
+
+            add_waiting(3)
+            self.assertTrue(es.isHidden())
+
+            # Clearing the queue (no active job) removes rows; Desfazer puts them back
+            w.clear_queue_table()
+            self.assertEqual(w.table.rowCount(), 0)
+            self.assertFalse(es.isHidden())
+            self.assertTrue(w._undo_bar.isVisible())
+            w._undo_bar._undo()
+            self.assertEqual(len(w.queue), 3)
+            self.assertEqual(w.table.rowCount(), 3)
+            self.assertEqual([w.table.item(r, 3).text() for r in range(3)], ['Na fila'] * 3)
+            self.assertEqual([q[2] for q in w.queue], [0, 1, 2])
+            self.assertFalse(w._undo_bar.isVisible())
+            self.assertTrue(es.isHidden())
+
+            # Cancel keeps the rows as "Cancelado"; Desfazer reuses them instead of duplicating
+            w.cancel()
+            self.assertEqual(w.queue, [])
+            self.assertEqual(w.table.item(1, 3).text(), 'Cancelado')
+            w._undo_bar._undo()
+            self.assertEqual(w.table.rowCount(), 3)
+            self.assertEqual(len(w.queue), 3)
+            self.assertEqual(w.table.item(1, 3).text(), 'Na fila')
+
+            # Clearing history can be undone
+            mlm.append_download_history({'timestamp': 't', 'source': 'TIDAL', 'title': 'X', 'status': 'Concluído'})
+            w.refresh_history()
+            self.assertEqual(w.history_table.rowCount(), 1)
+            self.assertTrue(w._empty_states['history'].isHidden())
+            w._clear_history_clicked()
+            self.assertEqual(w.history_table.rowCount(), 0)
+            self.assertEqual(w._empty_states['history'].title(), 'Nenhum download ainda')
+            self.assertFalse(w._empty_states['history'].isHidden())
+            w._undo_bar._undo()
+            self.assertEqual(w.history_table.rowCount(), 1)
+            self.assertEqual(len(mlm.load_download_history()), 1)
+
+            # History filter with no match -> "Nada encontrado" + clear action
+            w.hist_search.setText('zzz-nada')
+            w._apply_history_filter()
+            self.assertEqual(w._empty_states['history'].title(), 'Nada encontrado com esse filtro')
+            w._clear_history_filter()
+            self.assertTrue(w._empty_states['history'].isHidden())
+
+            # Library: search with no match -> empty state that clears the search
+            w.lib_table.setRowCount(1)
+            for c, v in enumerate(['Song', 'Artist', 'FLAC', '16-bit', '—', 'Sim', '1 MB']):
+                w.lib_table.setItem(0, c, QTableWidgetItem(v))
+            w._lib_view = 'songs'
+            w.lib_search.setText('nao-existe')
+            w._apply_library_filters()
+            les = w._empty_states['library']
+            self.assertEqual(les.title(), 'Nenhuma música encontrada')
+            self.assertFalse(les.isHidden())
+            les._btn.click()
+            self.assertEqual(w.lib_search.text(), '')
+            self.assertTrue(les.isHidden())
+
+            w.close()
+            w.deleteLater()
+            qa.processEvents()
+
+
 if __name__ == '__main__':
     unittest.main()

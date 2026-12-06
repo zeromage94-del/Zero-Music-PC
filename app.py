@@ -1208,6 +1208,15 @@ def append_download_history(entry: dict, path: Path | None = None) -> list[dict]
     return items
 
 
+def restore_download_history(items: list[dict], path: Path | None = None) -> None:
+    """Write back a history snapshot (used by "Desfazer" after clearing)."""
+    target = path or (app_data() / 'download_history.json')
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix('.tmp')
+    tmp.write_text(json.dumps(list(items)[:200], indent=2, ensure_ascii=False), encoding='utf-8')
+    tmp.replace(target)
+
+
 def clear_download_history(path: Path | None = None) -> None:
     target = path or (app_data() / 'download_history.json')
     if target.is_file():
@@ -4797,11 +4806,19 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence('Ctrl+K'), self, activated=self._focus_omnibar)
         QShortcut(QKeySequence(Qt.Key_F1), self, activated=self._show_shortcuts)
         QShortcut(QKeySequence('Ctrl+Shift+D'), self, activated=self._toggle_diagnostics)
+        QShortcut(QKeySequence('Ctrl+Z'), self, activated=lambda: self._undo_bar._undo() if self._undo_bar.pending() else None)
         # Qualidade de vida: aviso de link copiado, arrastar e soltar links, modo diagnóstico.
         self._link_banner = ui_qol.LinkBanner(self)
         self._link_banner.accepted.connect(self._queue_links_from_banner)
         self._clip_offer = ui_qol.ClipboardOffer()
         self._diag = ui_qol.DiagnosticsOverlay(self)
+        self._undo_bar = ui_qol.UndoBar(self)
+        self._empty_states: dict[str, ui_qol.EmptyState] = {}
+        for key, view_name in (('queue', 'table'), ('history', 'history_table'), ('library', 'lib_table')):
+            view = getattr(self, view_name, None)
+            if view is not None:
+                self._empty_states[key] = ui_qol.EmptyState(view)
+        self._update_empty_states()
         self.setAcceptDrops(True)
         if qa_inst is not None:
             qa_inst.applicationStateChanged.connect(self._on_app_state_changed)
@@ -4826,6 +4843,69 @@ class MainWindow(QMainWindow):
         if new:
             self.links.setPlainText('\n'.join(([existing] if existing else []) + new))
         return new
+
+    def _paste_links_from_clipboard(self):
+        links = ui_qol.extract_music_links(QApplication.clipboard().text())
+        if links:
+            self._append_links(links)
+        self._switch(TAB_DOWNLOADS)
+        self.links.setFocus(Qt.OtherFocusReason)
+
+    def _clear_library_search_and_filters(self):
+        self._lib_group_filter = ('', '')
+        self._lib_view = 'songs'
+        self.lib_search.clear()
+        self._apply_library_filters()
+
+    def _update_empty_states(self, only: str | None = None):
+        states = getattr(self, '_empty_states', None)
+        if not states:
+            return
+        if only:
+            states = {only: states[only]} if only in states else {}
+        es = states.get('queue')
+        if es is not None:
+            empty = not ui_qol.has_visible_row(self.table)
+            if empty:
+                es.set_content(
+                    'A fila está vazia',
+                    'Cole links do TIDAL, Spotify, YouTube, SoundCloud ou Bandcamp na caixa acima, '
+                    'arraste-os para a janela ou use Ctrl+K.',
+                    'Colar link da área de transferência', self._paste_links_from_clipboard)
+            es.set_shown(empty)
+        es = states.get('history')
+        if es is not None:
+            empty = not ui_qol.has_visible_row(self.history_table)
+            if empty and self.history_table.rowCount():
+                es.set_content('Nada encontrado com esse filtro', 'Tente outra palavra ou mostre todos os itens.',
+                               'Limpar busca', self._clear_history_filter)
+            elif empty:
+                es.set_content('Nenhum download ainda', 'Tudo o que você baixar aparece aqui, com origem, qualidade e status.',
+                               'Ir para Downloads', lambda: self._switch(TAB_DOWNLOADS))
+            es.set_shown(empty)
+        es = states.get('library')
+        if es is not None:
+            empty = not ui_qol.has_visible_row(self.lib_table)
+            if empty and getattr(self, '_lib_scan_running', False):
+                es.set_content('Lendo suas músicas…', '')
+            elif empty and self.lib_table.rowCount():
+                if self._lib_view == 'favorites' and not self._lib_group_filter[0] and not self.lib_search.text().strip():
+                    es.set_content('Nenhum favorito nesta pasta ainda', 'Toque uma música e use o ♡ no player.',
+                                   'Ver todas as músicas', self._clear_library_search_and_filters)
+                else:
+                    es.set_content('Nenhuma música encontrada', 'Nada corresponde à busca ou ao filtro atual.',
+                                   'Limpar busca e filtros', self._clear_library_search_and_filters)
+            elif empty:
+                es.set_content('Nenhuma música nesta pasta', 'Baixe algo ou escolha outra pasta no seletor acima.',
+                               'Atualizar', lambda: self.scan_library(force=True))
+            es.set_shown(empty)
+
+    def _clear_history_filter(self):
+        if hasattr(self, 'hist_search'):
+            self.hist_search.clear()
+        if hasattr(self, 'hist_status_filter'):
+            self.hist_status_filter.setCurrentIndex(0)
+        self._apply_history_filter()
 
     def _on_app_state_changed(self, state):
         if state != Qt.ApplicationActive:
@@ -4876,6 +4956,9 @@ class MainWindow(QMainWindow):
         banner = getattr(self, '_link_banner', None)
         if banner is not None and banner.isVisible():
             banner.reposition()
+        undo = getattr(self, '_undo_bar', None)
+        if undo is not None and undo.isVisible():
+            undo.reposition()
 
     def _apply_responsive_wraps(self):
         # Textos longos não podem ditar a largura mínima da janela (1280x720 precisa caber).
@@ -6568,6 +6651,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, 'bottom_queue_box'):
             self.bottom_queue_box.setVisible(bool(running or self.queue))
         self._refresh_live_dots()
+        self._update_empty_states('queue')
 
     def _start_next(self):
         self._update_queue_summary()
@@ -6878,8 +6962,10 @@ class MainWindow(QMainWindow):
         else:
             self._log('Não há processo em execução.')
         self._update_queue_summary()
+        self._offer_queue_undo(cleared_items, 'Fila cancelada')
 
     def clear_queue_table(self):
+        cleared_items = list(self.queue)
         self.queue.clear()
         for r in range(self.table.rowCount()):
             if r not in self.active_jobs:
@@ -6894,6 +6980,50 @@ class MainWindow(QMainWindow):
                 if r not in self.active_jobs:
                     self.table.setRowHidden(r, True)
         self._update_queue_summary()
+        self._offer_queue_undo(cleared_items, 'Fila limpa')
+
+    def _offer_queue_undo(self, entries: list[tuple], what: str):
+        entries = [e for e in entries if len(e) >= 9]
+        if not entries:
+            return
+        live = getattr(self, '_batch_payloads', {})
+        payloads = {e[2]: live[e[2]] for e in entries if e[2] in live}
+        n = len(entries)
+        self._undo_bar.offer(f'{what}: {n} download(s) em espera removido(s).',
+                             lambda: self._restore_queue_entries(entries, payloads))
+
+    def _restore_queue_entries(self, entries: list[tuple], payloads: dict | None = None):
+        """Put waiting downloads back in the queue (reusing their row if it is still there)."""
+        payloads = payloads or {}
+        if not hasattr(self, '_batch_payloads'):
+            self._batch_payloads = {}
+        restored = 0
+        self.table.setUpdatesEnabled(False)
+        try:
+            for e in entries:
+                svc, url, row, target_dir, flat_mode, q_label, preset, _retry, disp = e[:9]
+                name_it = self.table.item(row, 1) if 0 <= row < self.table.rowCount() else None
+                st_it = self.table.item(row, 3) if name_it is not None else None
+                reusable = (name_it is not None and name_it.text() == disp and st_it is not None
+                            and st_it.text() == 'Cancelado' and row not in self.active_jobs
+                            and row not in self._cancelling_jobs)
+                old_row = row
+                if reusable:
+                    self.table.setRowHidden(row, False)
+                    st_it.setText('Na fila')
+                else:
+                    row = self.table.rowCount()
+                    self.table.insertRow(row)
+                    for col, value in enumerate([svc, disp, q_label, 'Na fila']):
+                        self.table.setItem(row, col, QTableWidgetItem(value))
+                if old_row in payloads:
+                    self._batch_payloads[row] = payloads[old_row]
+                self.queue.append((svc, url, row, target_dir, flat_mode, q_label, preset, 0, disp))
+                restored += 1
+        finally:
+            self.table.setUpdatesEnabled(True)
+        self._log(f'↺ {restored} download(s) voltaram para a fila.')
+        self._start_next()
 
     def open_folder(self):
         try:
@@ -6913,11 +7043,11 @@ class MainWindow(QMainWindow):
             return
         rows = load_download_history()
         self.history_table.setUpdatesEnabled(False)
+        self.history_table.blockSignals(True)
         try:
             self.history_table.setRowCount(0)
-            for item in rows:
-                r = self.history_table.rowCount()
-                self.history_table.insertRow(r)
+            self.history_table.setRowCount(len(rows))
+            for r, item in enumerate(rows):
                 folder = str(item.get('folder') or '')
                 title = str(item.get('title') or item.get('url') or '')
                 vals = [
@@ -6935,6 +7065,7 @@ class MainWindow(QMainWindow):
                     self.history_table.setItem(r, c, cell)
             self._apply_history_filter()
         finally:
+            self.history_table.blockSignals(False)
             self.history_table.setUpdatesEnabled(True)
         self._history_dirty = False
 
@@ -6949,6 +7080,7 @@ class MainWindow(QMainWindow):
             hide_q = bool(q and q not in row_txt)
             hide_st = (st_f == 'Concluído' and st_txt != 'Concluído') or (st_f == 'Parcial / Falha' and st_txt == 'Concluído')
             self.history_table.setRowHidden(r, hide_q or hide_st)
+        self._update_empty_states('history')
 
     def _retry_selected_history_failures(self):
         it = self._selected_history_item()
@@ -6994,8 +7126,14 @@ class MainWindow(QMainWindow):
             self.scan_library()
 
     def _clear_history_clicked(self):
+        snapshot = load_download_history()
         clear_download_history()
         self.refresh_history()
+        if snapshot:
+            def undo():
+                restore_download_history(snapshot)
+                self.refresh_history()
+            self._undo_bar.offer(f'Histórico limpo ({len(snapshot)} item(ns)).', undo)
 
     def _refresh_library_folder_combo(self):
         if not hasattr(self, 'lib_folder_combo'):
@@ -7053,6 +7191,7 @@ class MainWindow(QMainWindow):
             self.lib_table.setRowCount(0)
             self._lib_scan_sig = None
             self.lib_summary.setText('Pasta ainda não existe.')
+            self._update_empty_states('library')
             return
         sig = self._folder_quick_sig(target)
         if not force and getattr(self, '_lib_scan_sig', None) == sig and self.lib_table.rowCount() > 0:
@@ -7064,6 +7203,7 @@ class MainWindow(QMainWindow):
         self._lib_scan_gen += 1
         gen = self._lib_scan_gen
         self.lib_summary.setText(f'Lendo músicas de {target.name}...')
+        self._update_empty_states('library')
 
         def task():
             t_scan0 = time.perf_counter()
@@ -7124,6 +7264,7 @@ class MainWindow(QMainWindow):
                 return
             self._lib_scan_running = False
             if err or not res:
+                self._update_empty_states('library')
                 return
             done_sig, rows_data, thumbs, known, flac_count, cov_count, scan_ms = res
             t_ui0 = time.perf_counter()
@@ -9290,6 +9431,7 @@ class MainWindow(QMainWindow):
             self.lib_summary.setText('Nenhum favorito nesta pasta ainda. Toque uma música e use o ♡ no player.')
         elif query or kind or view == 'favorites':
             self.lib_summary.setText(f'{shown} de {self.lib_table.rowCount()} música(s) exibida(s)')
+        self._update_empty_states('library')
 
     def _on_library_group_clicked(self, item: QListWidgetItem):
         name = item.data(Qt.UserRole)
@@ -9307,7 +9449,8 @@ class MainWindow(QMainWindow):
             self.bottom_fav_btn.setChecked(False)
             self._log('♡ Favoritos funcionam com músicas da sua biblioteca local.')
             return
-        if p_str in self._favorites:
+        removed = p_str in self._favorites
+        if removed:
             self._favorites.discard(p_str)
         else:
             self._favorites.add(p_str)
@@ -9315,6 +9458,14 @@ class MainWindow(QMainWindow):
         self._sync_favorite_btn()
         if self._lib_view == 'favorites':
             self._apply_library_filters()
+        if removed:
+            def undo():
+                self._favorites.add(p_str)
+                self._save_favorites()
+                self._sync_favorite_btn()
+                if self._lib_view == 'favorites':
+                    self._apply_library_filters()
+            self._undo_bar.offer(f'"{Path(p_str).stem}" saiu dos favoritos.', undo)
 
     def _sync_favorite_btn(self):
         if not hasattr(self, 'bottom_fav_btn'):

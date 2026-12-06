@@ -5,6 +5,8 @@
 - ``ClipboardOffer``: decides whether a copied link is worth offering (only once per text, and
   not when it is already in the download box).
 - ``LinkBanner``: slim, non-modal bar at the top of the window ("Link copiado — Baixar?").
+- ``UndoBar``: "Fila limpa · Desfazer" bar for actions that throw something away.
+- ``EmptyState``: friendly message + one action drawn over an empty (or fully filtered) table.
 - ``DiagnosticsOverlay``: optional on-screen readout of the detected refresh rate, how many times
   per second the window actually repaints, and process memory, so the user can measure on their
   own monitor (nothing here is estimated: every number is read from the running app).
@@ -18,7 +20,7 @@ import sys
 import time
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 import ui_motion
 
@@ -128,6 +130,144 @@ class LinkBanner(QFrame):
         self.hide()
         if links:
             self.accepted.emit(links)
+
+
+class UndoBar(QFrame):
+    """Bottom bar offering to undo the last destructive action for a few seconds.
+
+    Only the most recent action can be undone: offering a new one replaces the previous
+    (whose change then simply stays done).
+    """
+
+    def __init__(self, parent: QWidget, bottom_margin: int = 118):
+        super().__init__(parent)
+        self.setObjectName('undoBar')
+        self.setStyleSheet(
+            '#undoBar{background:#1b1c1f;border:1px solid #3a3a3a;border-radius:12px;}'
+            '#undoBar QLabel{color:#f1f1f1;}'
+            '#undoBar QPushButton{padding:5px 14px;border-radius:9px;color:#D4AF37;font-weight:700;}'
+        )
+        self._bottom = bottom_margin
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(14, 6, 6, 6)
+        lay.setSpacing(10)
+        self._lbl = QLabel('')
+        self._btn = QPushButton('Desfazer')
+        self._btn.setFlat(True)
+        lay.addWidget(self._lbl, 1)
+        lay.addWidget(self._btn)
+        self._callback = None
+        self._btn.clicked.connect(self._undo)
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self.dismiss)
+        self.hide()
+
+    def offer(self, message: str, undo_callback, timeout_ms: int = 8000):
+        self._callback = undo_callback
+        self._lbl.setText(message)
+        self.adjustSize()
+        self.reposition()
+        self.show()
+        self.raise_()
+        self._timer.start(timeout_ms)
+
+    def pending(self) -> bool:
+        return self._callback is not None
+
+    def dismiss(self):
+        self._callback = None
+        self._timer.stop()
+        self.hide()
+
+    def reposition(self):
+        par = self.parentWidget()
+        if par is None:
+            return
+        w = min(max(360, self.sizeHint().width()), max(280, par.width() - 40))
+        self.resize(w, self.sizeHint().height())
+        self.move((par.width() - w) // 2, par.height() - self.height() - self._bottom)
+
+    def _undo(self):
+        cb = self._callback
+        self.dismiss()
+        if cb is not None:
+            cb()
+
+
+def has_visible_row(table) -> bool:
+    """True if a QTableView/QTableWidget shows at least one row (stops at the first one)."""
+    for r in range(table.model().rowCount() if table.model() is not None else 0):
+        if not table.isRowHidden(r):
+            return True
+    return False
+
+
+class EmptyState(QWidget):
+    """Centered title, hint and one optional action drawn over an item view's empty area."""
+
+    def __init__(self, view: QWidget):
+        super().__init__(view)
+        self._view = view
+        self.setObjectName('emptyState')
+        self.setStyleSheet(
+            '#emptyState QLabel#emptyTitle{font-size:16px;font-weight:700;}'
+            '#emptyState QLabel#emptyHint{color:#8a8a8a;}'
+        )
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(24, 24, 24, 24)
+        lay.setSpacing(8)
+        lay.addStretch(1)
+        self._title = QLabel('')
+        self._title.setObjectName('emptyTitle')
+        self._title.setAlignment(Qt.AlignCenter)
+        self._hint = QLabel('')
+        self._hint.setObjectName('emptyHint')
+        self._hint.setAlignment(Qt.AlignCenter)
+        self._hint.setWordWrap(True)
+        self._btn = QPushButton('')
+        self._btn.setObjectName('primary')
+        self._btn.setCursor(Qt.PointingHandCursor)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        row.addWidget(self._btn)
+        row.addStretch(1)
+        lay.addWidget(self._title)
+        lay.addWidget(self._hint)
+        lay.addLayout(row)
+        lay.addStretch(1)
+        self._action = None
+        self._btn.clicked.connect(lambda: self._action() if self._action else None)
+        view.installEventFilter(self)
+        self.hide()
+
+    def set_content(self, title: str, hint: str = '', action_text: str = '', action=None):
+        self._title.setText(title)
+        self._hint.setText(hint)
+        self._hint.setVisible(bool(hint))
+        self._action = action
+        self._btn.setText(action_text)
+        self._btn.setVisible(bool(action_text and action))
+
+    def title(self) -> str:
+        return self._title.text()
+
+    def set_shown(self, shown: bool):
+        if shown:
+            self._fit()
+            self.show()
+            self.raise_()
+        else:
+            self.hide()
+
+    def _fit(self):
+        vp = getattr(self._view, 'viewport', None)
+        self.setGeometry(vp().geometry() if callable(vp) else self._view.rect())
+
+    def eventFilter(self, obj, ev):  # noqa: N802 - Qt API
+        if obj is self._view and ev.type() in (QEvent.Resize, QEvent.Show) and self.isVisible():
+            self._fit()
+        return False
 
 
 def process_memory_mb() -> float | None:
@@ -258,6 +398,7 @@ SHORTCUTS_HELP = [
     ('Ctrl+M', 'Mini player'),
     ('F11', 'Tela cheia'),
     ('Esc', 'Fechar painel / sair da tela cheia'),
+    ('Ctrl+Z', 'Desfazer limpar fila / limpar histórico / tirar dos favoritos'),
     ('Ctrl+Shift+D', 'Modo diagnóstico (Hz, repinturas/s, memória)'),
     ('F1', 'Esta lista de atalhos'),
     ('Arrastar e soltar', 'Solte links de música na janela para adicioná-los'),
