@@ -40,6 +40,10 @@ jobs:
           python stress_test_zero_music.py
           if ($LASTEXITCODE -ne 0) { Write-Error "Stress test falhou"; exit $LASTEXITCODE }
       - name: Playlist real (Spotify) - previa, download e tags
+        env:
+          # Opcional: tiddl.json/auth.json da sua conta TIDAL, para testar Spotify -> TIDAL FLAC de verdade.
+          ZM_TIDAL_AUTH_JSON: ${{ secrets.ZM_TIDAL_AUTH_JSON }}
+          QT_QPA_PLATFORM: offscreen
         run: |
           python real_playlist_check.py
           if ($LASTEXITCODE -ne 0) { Write-Error "Teste com playlist real falhou"; exit $LASTEXITCODE }

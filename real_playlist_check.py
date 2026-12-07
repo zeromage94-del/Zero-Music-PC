@@ -5,13 +5,17 @@ Usa a playlist do Spotify que o usuário já usou no programa (está no log de d
 2. baixa 2 faixas pelo mesmo caminho do programa (busca no YouTube + tags da playlist);
 3. confere que cada arquivo é áudio válido, com título, artista e capa gravados.
 
-A playlist do TIDAL exige o token da conta do próprio usuário, que não existe no CI: ela é
-listada como "não testada aqui", nunca como aprovada. Nenhum token é lido ou impresso.
+4. Spotify → TIDAL FLAC: só quando o segredo ZM_TIDAL_AUTH_JSON existe no repositório (o
+   conteúdo do tiddl.json/auth.json da conta do próprio usuário). Casa uma amostra da playlist
+   no TIDAL, baixa 1 faixa e confere que é FLAC de verdade (cabeçalho fLaC, bits e taxa lidos do
+   arquivo). Sem o segredo, fica "não testada aqui", nunca como aprovada.
+Nenhum token é impresso: só contagens, nomes de faixas e o resultado.
 Sai com código 1 se algo testado falhar.
 """
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -25,6 +29,7 @@ from track_metadata import read_track_metadata
 SPOTIFY_PLAYLIST = 'https://open.spotify.com/playlist/6lUszg6R0pKgphRnQDKkUB'
 TIDAL_PLAYLIST = 'https://tidal.com/playlist/db009366-48f6-42f6-a42d-99b16c862568'
 DOWNLOADS = 2
+TIDAL_SAMPLE = 5
 BOT_BLOCK = 'bloqueado pelo YouTube no servidor do CI (detecção de robô)'
 _bot_blocked: list[str] = []
 
@@ -72,6 +77,56 @@ class _BufferWatch:
 
 def _norm(text: str) -> str:
     return ''.join(ch for ch in str(text or '').casefold() if ch.isalnum())
+
+
+def check_spotify_to_tidal(tracks: list[dict], ffmpeg: str | None) -> tuple[bool | None, dict]:
+    """Spotify → TIDAL FLAC com o token do próprio usuário (segredo do CI). None = não testado."""
+    raw = os.environ.get('ZM_TIDAL_AUTH_JSON', '').strip()
+    if not raw:
+        return None, {'status': 'não testada aqui: cadastre o segredo ZM_TIDAL_AUTH_JSON (token da sua conta TIDAL)'}
+    from flac_matcher import flac_information
+    cfg = Path(tempfile.mkdtemp(prefix='zm_tidal_cfg_'))
+    out = Path(tempfile.mkdtemp(prefix='zm_tidal_out_'))
+    rep: dict = {}
+    try:
+        (cfg / 'tiddl.json').write_text(raw, encoding='utf-8')
+        from app import refresh_tidal_token_if_needed
+        info = refresh_tidal_token_if_needed(config_dir=cfg, music_dir=out)
+        if not info.get('connected'):
+            rep['status'] = 'FALHA: o segredo não tem um token TIDAL válido'
+            return False, rep
+        token = str(info.get('token') or '')
+        cc = str(info.get('country_code') or 'BR')
+        sample = tracks[:TIDAL_SAMPLE]
+        matched, cnt = audio_engine.match_tracks_to_tidal_flac(sample, token, cc)
+        urls = [str(t['url']) for t in matched if str(t.get('url', '')).startswith('https://tidal.com/')]
+        rep.update(amostra=len(sample), encontradas_no_tidal=cnt)
+        if not urls:
+            rep['status'] = 'FALHA: nenhuma faixa da amostra foi encontrada no TIDAL'
+            return False, rep
+        res = tidal_engine.download_tidal_resource_native(
+            url=urls[0], token=token, user_id=str(info.get('user_id') or ''), country_code=cc, out_dir=out,
+            quality='max', ffmpeg_bin=ffmpeg, fallback_404=False, secondary_token=str(info.get('hires_token') or ''),
+            extra_urls=urls[:1], custom_title='teste CI',
+        )
+        files = [Path(f) for f in (res.get('files') or []) if Path(f).is_file()]
+        flacs = [i for i in (flac_information(f) for f in files) if i]
+        rep['arquivos'] = [f.name for f in files]
+        if not flacs:
+            rep['status'] = f'FALHA: nenhum FLAC válido baixado (falhas: {str(res.get("failed"))[:300]})'
+            return False, rep
+        f0 = flacs[0]
+        rep.update(flac=f'{f0["bits"]} bits / {f0["sample_rate"] / 1000:g} kHz', titulo=f0.get('title'),
+                   artista=f0.get('artist'), capa=f0.get('has_cover'), isrc=f0.get('isrc'))
+        good = bool(f0.get('title') and f0.get('artist'))
+        rep['status'] = 'OK' if good else 'FALHA: FLAC sem título ou artista'
+        return good, rep
+    except Exception as exc:
+        rep['status'] = f'FALHA: {type(exc).__name__}: {str(exc)[:300]}'
+        return False, rep
+    finally:
+        shutil.rmtree(cfg, ignore_errors=True)
+        shutil.rmtree(out, ignore_errors=True)
 
 
 def main() -> int:
@@ -128,6 +183,10 @@ def main() -> int:
             report['downloads_status'] = 'não verificável no CI: o YouTube bloqueou o IP do servidor (detecção de robô)'
     finally:
         shutil.rmtree(out, ignore_errors=True)
+
+    tidal_ok, report['tidal'] = check_spotify_to_tidal(tracks, ffmpeg)
+    if tidal_ok is False:
+        ok = False
 
     print(json.dumps(report, ensure_ascii=False, indent=1))
     print('RESULTADO:', 'OK' if ok else 'FALHA')

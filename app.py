@@ -5347,7 +5347,8 @@ class MainWindow(QMainWindow):
         self.spotify_to_tidal_chk.setToolTip(
             'Lê as faixas da playlist Spotify e busca o equivalente lossless no TIDAL (requer assinatura/Token TIDAL ativo).'
         )
-        self.spotify_to_tidal_chk.setChecked(self.settings.value('spotifyToTidalFlac', 'false') == 'true')
+        # Ligado por padrão: sem Token TIDAL nada muda (o download segue em HQ e o log avisa).
+        self.spotify_to_tidal_chk.setChecked(self.settings.value('spotifyToTidalFlac', 'true') == 'true')
         self.spotify_to_tidal_chk.toggled.connect(lambda ch: self.settings.setValue('spotifyToTidalFlac', 'true' if ch else 'false'))
         c.addWidget(self.spotify_to_tidal_chk)
 
