@@ -1099,7 +1099,10 @@ def executable(name: str) -> str | None:
 
 def _ffprobe_audit(filepath: Path) -> tuple[str, str, str, str] | None:
     ffp = executable('ffprobe')
-    if not ffp or not filepath.is_file():
+    try:
+        if not ffp or not filepath.is_file() or filepath.stat().st_size <= 0:
+            return None
+    except OSError:
         return None
     try:
         res = subprocess.run(
@@ -1135,6 +1138,12 @@ def _ffprobe_audit(filepath: Path) -> tuple[str, str, str, str] | None:
         bits_label = f'{bits} bits' if bits > 0 else 'FLAC'
         return title, 'FLAC', f'{bits_label} / {sr / 1000:g} kHz', ('Sim' if has_pic else 'Não')
     br = int(audio_stream.get('bit_rate') or fmt_info.get('bit_rate') or 0)
+    try:
+        dur = float(audio_stream.get('duration') or fmt_info.get('duration') or 0)
+    except (TypeError, ValueError):
+        dur = 0.0
+    if sr <= 0 and br <= 0 and dur <= 0:
+        return None
     if br > 0:
         qual = f'~{round(br / 1000)} kbps' + (f' • {sr / 1000:g} kHz' if sr else '')
     elif sr > 0:
@@ -1149,6 +1158,8 @@ def flac_audit(filepath: Path) -> tuple[str, str, str, str]:
     ext = filepath.suffix.lower()
     if ext not in AUDIO_DOWNLOAD_EXTS:
         raise ValueError('Extensão não compatível')
+    if not filepath.is_file() or filepath.stat().st_size <= 0:
+        raise ValueError('Arquivo de áudio vazio (0 bytes)')
     if ext == '.flac':
         try:
             from mutagen.flac import FLAC
@@ -1178,6 +1189,8 @@ def flac_audit(filepath: Path) -> tuple[str, str, str, str]:
             probed = _ffprobe_audit(filepath)
             if probed:
                 return probed
+            if data is None:
+                raise ValueError('Arquivo de áudio inválido ou corrompido')
             quality = 'Qualidade não verificada'
         cover = 'Não'
         title = filepath.stem
