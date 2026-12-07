@@ -62,9 +62,11 @@ class PlayHistory:
         counts: dict[str, int] = {}
         names: dict[str, str] = {}
         for it in self.items:
-            if it['ts'] < cutoff or not it['artist']:
+            ts_val = float(it.get('ts') or it.get('played_at') or 0.0)
+            artist_val = str(it.get('artist') or '')
+            if ts_val < cutoff or not artist_val:
                 continue
-            main = it['artist'].split(',')[0].split(' feat')[0].strip()
+            main = artist_val.split(',')[0].split(' feat')[0].strip()
             k = main.casefold()
             counts[k] = counts.get(k, 0) + 1
             names.setdefault(k, main)
