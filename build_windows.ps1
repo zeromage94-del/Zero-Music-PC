@@ -45,6 +45,28 @@ foreach ($qml in @('NowPlaying.qml', 'PlayerBar.qml', 'Sidebar.qml', 'TopBar.qml
   if (-not (Test-Path (Join-Path $internal "quick_ui/qml/$qml"))) { throw "Ausente: tela QML quick_ui/qml/$qml" }
 }
 
+Write-Host '2b/5 - Compilando spotdl.exe e yt-dlp.exe (lancador zm_tools.py, console, sem janela no app)'
+# Um unico executavel de console, copiado com os dois nomes: cada copia roda a ferramenta do seu nome.
+# Sem isto o app congelado mostrava "spotDL: ausente / yt-dlp: ausente" e perdia metadados, capas,
+# previa de playlist e a conversao Spotify -> FLAC.
+RunPython -m PyInstaller --noconfirm --clean --onedir --console --name zm-tools `
+  --collect-all spotdl --collect-all yt_dlp --collect-all certifi --collect-all pykakasi `
+  --collect-all ytmusicapi --collect-all syncedlyrics --collect-all spotipy --collect-all rich --collect-all mutagen `
+  --distpath build/tools-dist --workpath build/tools --specpath build/specs zm_tools.py
+$toolsSrc = Join-Path $root 'build/tools-dist/zm-tools'
+$toolsDst = Join-Path $internal 'tools'
+if (Test-Path $toolsDst) { Remove-Item $toolsDst -Recurse -Force }
+Copy-Item $toolsSrc $toolsDst -Recurse -Force
+foreach ($tool in @('spotdl', 'yt-dlp')) {
+  Copy-Item (Join-Path $toolsDst 'zm-tools.exe') (Join-Path $toolsDst "$tool.exe") -Force
+}
+Remove-Item (Join-Path $toolsDst 'zm-tools.exe') -Force
+foreach ($tool in @('spotdl', 'yt-dlp')) {
+  $out = & (Join-Path $toolsDst "$tool.exe") --version 2>&1
+  if ($LASTEXITCODE -ne 0) { throw "$tool.exe --version falhou (exit=${LASTEXITCODE}): $out" }
+  Write-Host "$tool.exe --version: $out"
+}
+
 Write-Host '3/5 - Embutindo FFmpeg/FFprobe dentro de _internal (raiz limpa com apenas ZeroMusic.exe)'
 $ffExe   = Get-Command ffmpeg.exe  -ErrorAction SilentlyContinue
 $ffProbe = Get-Command ffprobe.exe -ErrorAction SilentlyContinue

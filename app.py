@@ -1050,7 +1050,9 @@ def executable(name: str) -> str | None:
     possible_dirs = [
         py_dir,
         py_dir / '_internal',
-        *([Path(meipass)] if meipass else []),
+        # spotdl.exe e yt-dlp.exe embutidos pelo build do Windows (lançador zm_tools.py)
+        py_dir / '_internal' / 'tools',
+        *([Path(meipass), Path(meipass) / 'tools'] if meipass else []),
         py_dir / '.venv' / 'Scripts',
         py_dir.parent / '.venv' / 'Scripts',
         app_dir,
@@ -10983,9 +10985,33 @@ def _run_frozen_tidal_verification(qa: QApplication, win: MainWindow) -> int:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
+def check_bundled_tools(tools: tuple[str, ...] = ('spotdl', 'yt-dlp'), timeout: float = 60) -> list[str]:
+    """Confere se spotDL e yt-dlp existem e respondem a --version. Devolve os problemas encontrados."""
+    problems: list[str] = []
+    for name in tools:
+        program = executable(name)
+        if not program:
+            problems.append(f'{name}: ausente')
+            continue
+        try:
+            res = subprocess.run([program, '--version'], capture_output=True, text=True, timeout=timeout,
+                                 errors='replace', creationflags=NO_WINDOW)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            problems.append(f'{name}: não executou ({exc})')
+            continue
+        if res.returncode != 0 or not (res.stdout or '').strip():
+            detail = (res.stderr or res.stdout or '').strip()[-300:]
+            problems.append(f'{name}: --version falhou (exit={res.returncode}) {detail}')
+    return problems
+
+
 def main():
     preload_engine_modules()
     if '--build-check' in sys.argv:
+        tool_problems = check_bundled_tools()
+        if tool_problems:
+            print('Ferramentas com problema: ' + ' | '.join(tool_problems))
+            sys.exit(4)
         from concurrent.futures import ThreadPoolExecutor
         from tidal_engine import _make_tidal_api
         with ThreadPoolExecutor(max_workers=4) as pool:
