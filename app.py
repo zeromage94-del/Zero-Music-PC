@@ -100,6 +100,11 @@ from ai_playlist import (
     generate_ai_playlist,
     verify_openrouter_connection,
 )
+from library_sync import (
+    export_portable_library,
+    merge_favorites_non_destructive,
+    parse_portable_library,
+)
 from tidal_engine import (
     download_tidal_resource_native,
     download_ytdlp_native,
@@ -2121,11 +2126,11 @@ class SyncedLyricsView(QScrollArea):
     seekRequested = Signal(int)
     offsetChanged = Signal(int)
 
-    _STYLE_PAST = 'font-size: 24px; font-weight: 700; color: rgba(146,146,146,0.55); background: transparent; padding: 2px 0;'
-    _STYLE_NEXT = 'font-size: 24px; font-weight: 700; color: rgba(242,240,232,0.78); background: transparent; padding: 2px 0;'
-    _STYLE_FAR = 'font-size: 24px; font-weight: 700; color: rgba(242,240,232,0.42); background: transparent; padding: 2px 0;'
-    _STYLE_ACTIVE = 'font-size: 29px; font-weight: 900; color: #D4AF37; background: transparent; padding: 4px 0;'
-    _STYLE_PLAIN = 'font-size: 21px; font-weight: 600; color: rgba(242,240,232,0.86); background: transparent; padding: 2px 0;'
+    _STYLE_PAST = 'font-size: 22px; font-weight: 700; color: rgba(164,162,154,0.45); background: transparent; padding: 3px 0; line-height: 1.35;'
+    _STYLE_NEXT = 'font-size: 22px; font-weight: 700; color: rgba(242,240,232,0.74); background: transparent; padding: 3px 0; line-height: 1.35;'
+    _STYLE_FAR = 'font-size: 21px; font-weight: 600; color: rgba(242,240,232,0.34); background: transparent; padding: 3px 0; line-height: 1.35;'
+    _STYLE_ACTIVE = 'font-size: 28px; font-weight: 900; color: #D4AF37; background: transparent; padding: 6px 0; line-height: 1.35;'
+    _STYLE_PLAIN = 'font-size: 21px; font-weight: 600; color: rgba(242,240,232,0.88); background: transparent; padding: 3px 0; line-height: 1.4;'
     USER_SCROLL_RESUME_MS = 6000
 
     def __init__(self, parent=None):
@@ -2207,10 +2212,10 @@ class SyncedLyricsView(QScrollArea):
             body = _html.escape(txt, quote=False)
         extra = []
         if self.show_romaji and i < len(self._romaji) and self._romaji[i]:
-            extra.append(f'<div style="font-size:15px; font-weight:600; color:rgba(200,198,190,0.80)">{_html.escape(self._romaji[i])}</div>')
+            extra.append(f'<div style="font-size:15px; font-weight:600; color:rgba(210,208,200,0.82); margin-top:3px;">{_html.escape(self._romaji[i])}</div>')
         if self.show_transl and i < len(self._transl) and self._transl[i]:
-            extra.append(f'<div style="font-size:15px; font-weight:600; color:rgba(212,175,55,0.80)">{_html.escape(self._transl[i])}</div>')
-        return f'<div>{body}</div>' + ''.join(extra)
+            extra.append(f'<div style="font-size:15px; font-weight:600; font-style:italic; color:rgba(245,215,110,0.86); margin-top:4px;">{_html.escape(self._transl[i])}</div>')
+        return f'<div style="line-height:1.35;">{body}</div>' + ''.join(extra)
 
     def _rerender_all(self):
         for i, lbl in enumerate(self._labels):
@@ -4067,7 +4072,13 @@ class NativeDownloadWorker(QThread):
                             )
                             recent = [Path(r.path) for r in snap_final.results if r.path and r.status in ('Concluído', 'Já baixado')]
                             failed_items = [
-                                f'{r.artist} - {r.title} ({r.error})'
+                                {
+                                    'url': '',
+                                    'title': r.title,
+                                    'artist': r.artist,
+                                    'album': r.album,
+                                    'error': r.error,
+                                }
                                 for r in snap_final.results
                                 if r.status == 'Falhou'
                             ]
@@ -5376,7 +5387,7 @@ class MainWindow(QMainWindow):
         hl.setSpacing(8)
 
         h_top = QHBoxLayout()
-        h_title = QLabel('Baixar músicas & playlists (TIDAL FLAC • Spotify HQ)')
+        h_title = QLabel('Baixar músicas & playlists (Qobuz Hi-Res • TIDAL FLAC • Spotify)')
         h_title.setStyleSheet('font-size:17px; font-weight:800;')
         h_title.setWordWrap(True)
         h_top.addWidget(h_title, stretch=1)
@@ -5386,7 +5397,7 @@ class MainWindow(QMainWindow):
         hl.addLayout(h_top)
 
         self.dl_folder_label = QLabel(f'Pasta de destino: {self.base}')
-        self.dl_folder_label.setStyleSheet('color:#d8f5e3; font-size:12px;')
+        self.dl_folder_label.setStyleSheet('color:#e8dcc0; font-size:12px;')
         self.dl_folder_label.setWordWrap(True)
         hl.addWidget(self.dl_folder_label)
 
@@ -5525,6 +5536,11 @@ class MainWindow(QMainWindow):
         hdr = QHBoxLayout()
         hdr.addWidget(QLabel('<b>Fila de downloads ao vivo</b>'))
         hdr.addStretch()
+        self.retry_failed_btn = ZButton('🔁 Repetir Falhas')
+        self.retry_failed_btn.setEnabled(False)
+        self.retry_failed_btn.setToolTip('Reprocessa apenas as faixas que falharam no último download, sem baixar novamente o que já deu certo')
+        self.retry_failed_btn.clicked.connect(self.retry_failed_downloads)
+        hdr.addWidget(self.retry_failed_btn)
         self.pause_btn = ZButton('⏸ Pausar Fila')
         self.pause_btn.clicked.connect(self.toggle_pause_queue)
         hdr.addWidget(self.pause_btn)
@@ -5980,8 +5996,16 @@ class MainWindow(QMainWindow):
         b_exp.clicked.connect(self.export_settings)
         b_imp = ZButton('Importar configurações…')
         b_imp.clicked.connect(self.import_settings)
+        b_sync_exp = ZButton('Exportar Favoritos (PC ↔ Android)…')
+        b_sync_exp.setToolTip('Salva favoritos em formato JSON compatível com o Zero Player Android (sem senhas nem caminhos privados)')
+        b_sync_exp.clicked.connect(self.export_portable_favorites)
+        b_sync_imp = ZButton('Importar Favoritos (PC ↔ Android)…')
+        b_sync_imp.setToolTip('Mescla favoritos vindos do Zero Player Android ou de outro PC sem apagar os atuais')
+        b_sync_imp.clicked.connect(self.import_portable_favorites)
         brow.addWidget(b_exp)
         brow.addWidget(b_imp)
+        brow.addWidget(b_sync_exp)
+        brow.addWidget(b_sync_imp)
         bk.addLayout(brow)
 
         layout.addStretch()
@@ -6283,10 +6307,10 @@ class MainWindow(QMainWindow):
         self.np_romaji_btn.toggled.connect(lambda on: self.np_lyrics_view.set_show(romaji=on))
         self.np_romaji_btn.setVisible(False)
         sync_l.addWidget(self.np_romaji_btn)
-        self.np_transl_btn = ZButton('Traduzir')
+        self.np_transl_btn = ZButton('🌐 Traduzir')
         self.np_transl_btn.setObjectName('chip')
         self.np_transl_btn.setCheckable(True)
-        self.np_transl_btn.setToolTip('Tradução da letra para português com IA (use sua própria chave)')
+        self.np_transl_btn.setToolTip('Tradução da letra para português com IA (usa sua chave OpenRouter / openrouter/free ou OpenAI)')
         self.np_transl_btn.toggled.connect(self._toggle_lyrics_translation)
         sync_l.addWidget(self.np_transl_btn)
         b_card = ZButton('Cartão')
@@ -7519,6 +7543,21 @@ class MainWindow(QMainWindow):
                 self.bottom_title.setText(f'Concluído ({len(recent)} faixas) → {target_dir.name}')
                 self.bottom_sub.setText(str(target_dir))
 
+        if failed_items and not cancelled:
+            self._last_failed_retry_items = [
+                (x if isinstance(x, dict) else {'title': str(x), 'artist': '', 'url': ''})
+                for x in failed_items
+            ]
+            self._last_failed_retry_meta = {'svc': svc, 'title': title, 'target_dir': target_dir}
+            if hasattr(self, 'retry_failed_btn'):
+                self.retry_failed_btn.setEnabled(True)
+                self.retry_failed_btn.setText(f'🔁 Repetir Falhas ({len(self._last_failed_retry_items)})')
+        elif not failed_items and not cancelled and recent:
+            self._last_failed_retry_items = []
+            if hasattr(self, 'retry_failed_btn'):
+                self.retry_failed_btn.setEnabled(False)
+                self.retry_failed_btn.setText('🔁 Repetir Falhas')
+
         display_hist = title if title != url else (audits[0][0] if audits else Path(target_dir).name)
         append_download_history({
             'timestamp': datetime.now().strftime('%d/%m/%Y %H:%M:%S'),
@@ -7529,7 +7568,7 @@ class MainWindow(QMainWindow):
             'tracks': len(recent),
             'quality': last_summary,
             'status': status_txt,
-            'failed_urls': [x.get('url') for x in failed_items if x.get('url')],
+            'failed_urls': [x.get('url') for x in failed_items if isinstance(x, dict) and x.get('url')],
         })
         self._history_dirty = True
         if not self.queue and not self.active_jobs:
@@ -8188,6 +8227,8 @@ class MainWindow(QMainWindow):
                     self.table.insertRow(row)
                     for col, value in enumerate(['TIDAL', disp, q_label, 'Na fila']):
                         self.table.setItem(row, col, QTableWidgetItem(value))
+                    if not hasattr(self, '_batch_payloads'):
+                        self._batch_payloads = {}
                     self._batch_payloads[row] = {'urls': sel_urls, 'title': 'Curadoria TIDAL'}
                     self.queue.append(('TIDAL', sel_urls[0], row, target_dir, flat_mode, q_label, preset, 0, disp))
                     self._update_queue_summary()
@@ -8659,6 +8700,52 @@ class MainWindow(QMainWindow):
 
         self._run_bg(task, done)
 
+    def _enqueue_track_batch(self, title: str, tracks: list[dict], svc: str = 'Spotify'):
+        """Enfileira diretamente uma lista de faixas (Playlist IA ou Retentativa de Falhas) no motor Qobuz/TIDAL."""
+        if not tracks:
+            return
+        root = self.choose_base()
+        flat_mode = self._is_flat_download()
+        preset = self._rename_preset()
+        target_dir = make_download_batch_dir(root) if flat_mode else (root / svc)
+        target_dir.mkdir(parents=True, exist_ok=True)
+        q_label = self.spotify_quality.currentText() if hasattr(self, 'spotify_quality') else 'Qobuz / TIDAL'
+        disp = f'{title} ({len(tracks)} faixas)'
+        first_url = next((str(t.get('url') or '').strip() for t in tracks if t.get('url')), 'https://open.spotify.com/playlist/batch')
+        row = self.table.rowCount()
+        self.table.insertRow(row)
+        for col, value in enumerate([svc, disp, q_label, 'Na fila']):
+            self.table.setItem(row, col, QTableWidgetItem(value))
+        if not hasattr(self, '_batch_payloads'):
+            self._batch_payloads = {}
+        self._batch_payloads[row] = {
+            'title': title,
+            'urls': [str(t.get('url') or '') for t in tracks if t.get('url')],
+            'tracks': [dict(t) for t in tracks],
+        }
+        self.queue.append((svc, first_url, row, target_dir, flat_mode, q_label, preset, 0, disp))
+        self._update_queue_summary()
+        self._switch(TAB_DOWNLOADS)
+        if self.pause_event.is_set():
+            self.pause_event.clear()
+            self._sync_pause_buttons()
+        self._start_next()
+
+    def retry_failed_downloads(self):
+        items = list(getattr(self, '_last_failed_retry_items', []) or [])
+        if not items:
+            QMessageBox.information(self, APP, 'Nenhuma faixa com falha pendente para repetir.')
+            return
+        meta = getattr(self, '_last_failed_retry_meta', {}) or {}
+        svc = str(meta.get('svc') or 'Spotify')
+        base_title = str(meta.get('title') or 'Falhas')
+        self._last_failed_retry_items = []
+        if hasattr(self, 'retry_failed_btn'):
+            self.retry_failed_btn.setEnabled(False)
+            self.retry_failed_btn.setText('🔁 Repetir Falhas')
+        self._log(f'🔁 Repetindo apenas as {len(items)} faixa(s) que falharam de "{base_title}"...')
+        self._enqueue_track_batch(f'Repetir Falhas — {base_title}', items, svc=svc)
+
     def explore_download_selected(self):
         urls = []
         tracks_meta = []
@@ -8669,12 +8756,19 @@ class MainWindow(QMainWindow):
                 if tr.get('url'):
                     urls.append(str(tr['url']))
                     tracks_meta.append(dict(tr))
-        if not urls:
+                elif tr.get('title'):
+                    tracks_meta.append(dict(tr))
+        if not tracks_meta:
             QMessageBox.information(self, APP, 'Marque ao menos uma faixa para baixar.')
             return
-        htitle = self.explore_hero_title.text().strip() if hasattr(self, 'explore_hero_title') else 'Explorar TIDAL'
+        htitle = self.explore_hero_title.text().strip() if hasattr(self, 'explore_hero_title') else 'Explorar'
         if not htitle or htitle.startswith('Conecte '):
-            htitle = 'Explorar TIDAL'
+            htitle = 'Playlist'
+        if not urls:
+            # Playlist gerada por IA (ou lista local sem URL): envia direto para o orquestrador Qobuz -> TIDAL
+            svc = 'Qobuz' if (self.settings.value('qobuzAppId', '') and self._read_vault_secret('qobuz-user-token', 'qobuzUserToken')) else 'Spotify'
+            self._enqueue_track_batch(htitle, tracks_meta, svc=svc)
+            return
         self._pending_tidal_batch = {'key': urls[0], 'title': htitle, 'urls': urls, 'tracks': tracks_meta}
         self._queued_display_names = {urls[0]: f'{htitle} ({len(urls)} faixas)'}
         self.links.setPlainText(urls[0])
@@ -11009,7 +11103,10 @@ class MainWindow(QMainWindow):
             _set_busy(self.np_transl_btn, False)
             self.np_transl_btn.setChecked(not err)
             if err or not full:
-                self._log(redact_secrets(f'Tradução indisponível: {err}'))
+                err_msg = redact_secrets(f'Tradução indisponível: {err}')
+                self._log(err_msg)
+                if hasattr(self, 'np_lyrics_src_lbl'):
+                    self.np_lyrics_src_lbl.setText(f'⚠ {err_msg[:90]}')
                 return
             if key:
                 self.lyrics_cache.set_field(key, 'translation_pt', full)
@@ -11474,6 +11571,86 @@ class MainWindow(QMainWindow):
             n += 1
         self.settings.sync()
         QMessageBox.information(self, APP, f'{n} configurações importadas. Feche e abra o Zero Music para aplicar tudo.')
+
+    def export_portable_favorites(self):
+        fn, _ = QFileDialog.getSaveFileName(
+            self,
+            'Exportar Favoritos (compatível PC ↔ Android)',
+            str(Path.home() / 'zero_music_sync.json'),
+            'JSON (*.json)',
+        )
+        if not fn:
+            return
+        fav_items: list[dict] = []
+        for p_str in sorted(self._favorites):
+            p = Path(p_str)
+            art, alb = track_artist_album(p) if p.is_file() else ('', '')
+            title = p.stem
+            if ' - ' in title and not art:
+                art, title = title.split(' - ', 1)
+            fav_items.append({'title': title.strip(), 'artist': art.strip(), 'album': alb.strip()})
+        try:
+            payload = export_portable_library(Path(fn), fav_items, playlists=[], source='pc')
+            QMessageBox.information(
+                self,
+                APP,
+                f'{len(payload["favorites"])} favorito(s) exportado(s) no formato compatível PC ↔ Android:\n{fn}',
+            )
+        except OSError as exc:
+            QMessageBox.warning(self, APP, f'Falha ao exportar favoritos: {exc}')
+
+    def import_portable_favorites(self):
+        fn, _ = QFileDialog.getOpenFileName(
+            self,
+            'Importar Favoritos (ZeroMusicSync JSON)',
+            str(Path.home()),
+            'JSON (*.json)',
+        )
+        if not fn:
+            return
+        try:
+            parsed = parse_portable_library(Path(fn).read_text(encoding='utf-8'))
+        except Exception as exc:
+            QMessageBox.warning(self, APP, f'Arquivo inválido: {exc}')
+            return
+        incoming = parsed.get('favorites') or []
+        if not incoming:
+            QMessageBox.information(self, APP, 'Nenhum favorito encontrado no arquivo selecionado.')
+            return
+        # Mapeia faixas já presentes na biblioteca local para marcar como favoritas sem duplicar
+        local_idx: dict[tuple[str, str], str] = {}
+        for row in getattr(self, 'scan_rows', []) or []:
+            if len(row) >= 7:
+                local_idx[(str(row[1]).strip().casefold(), str(row[0]).strip().casefold())] = str(row[6])
+        matched_local = 0
+        missing: list[dict] = []
+        for tr in incoming:
+            k = (tr['artist'].casefold(), tr['title'].casefold())
+            lp = local_idx.get(k)
+            if lp:
+                self._favorites.add(lp)
+                matched_local += 1
+            else:
+                missing.append({
+                    'title': tr['title'],
+                    'artist': tr['artist'],
+                    'album': tr.get('album', ''),
+                    'isrc': tr.get('isrc', ''),
+                    'quality': 'Importado (Android/PC)',
+                    'url': tr.get('url', ''),
+                })
+        if matched_local:
+            self.settings.setValue('favorites', json.dumps(sorted(self._favorites), ensure_ascii=False))
+        if missing:
+            self._switch(TAB_EXPLORE)
+            self._populate_explore_table(missing, hero_title='Favoritos Importados (Prontos para Baixar)', hero_badge='SYNC PC ↔ ANDROID')
+        QMessageBox.information(
+            self,
+            APP,
+            f'Importação concluída ({len(incoming)} favoritos lidos):\n'
+            f'• {matched_local} vinculado(s) à sua biblioteca local\n'
+            f'• {len(missing)} pronto(s) no Explorar para baixar em 1 clique.',
+        )
 
     def closeEvent(self, event):
         if hasattr(self, '_mini_player') and self._mini_player is not None:

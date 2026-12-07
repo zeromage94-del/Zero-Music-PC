@@ -128,6 +128,12 @@ class QobuzTrack:
     maximum_sampling_rate: float = 44.1
     cover_url: str = ''
     year: str = ''
+    album_artist: str = ''
+    track_number: int = 0
+    disc_number: int = 0
+    genre: str = ''
+    label: str = ''
+    composer: str = ''
 
 
 @dataclass
@@ -422,6 +428,10 @@ class QobuzEngine:
                     alb = item.get('album') or {}
                     img = alb.get('image') or {}
                     perf = item.get('performer') or alb.get('artist') or {}
+                    alb_art = alb.get('artist') or {}
+                    genre_obj = alb.get('genre') or {}
+                    label_obj = alb.get('label') or {}
+                    comp_obj = item.get('composer') or {}
                     cand = QobuzTrack(
                         track_id=int(item.get('id') or 0),
                         title=str(item.get('title') or ''),
@@ -435,6 +445,12 @@ class QobuzEngine:
                         maximum_sampling_rate=float(item.get('maximum_sampling_rate') or 44.1),
                         cover_url=str(img.get('large') or img.get('thumbnail') or img.get('small') or ''),
                         year=str(alb.get('release_date_original') or '')[:4],
+                        album_artist=str(alb_art.get('name') or perf.get('name') or ''),
+                        track_number=int(item.get('track_number') or 0),
+                        disc_number=int(item.get('media_number') or 0),
+                        genre=str(genre_obj.get('name') or ''),
+                        label=str(label_obj.get('name') or ''),
+                        composer=str(comp_obj.get('name') or ''),
                     )
                     if cand.track_id <= 0:
                         continue
@@ -600,6 +616,7 @@ class QobuzEngine:
                     return QobuzDownloadResult(ok=False, error='MP3 pequeno demais (prévia rejeitada)')
                 final_path = target_dir / f'{base_name}.mp3'
                 tmp.replace(final_path)
+                self._embed_mp3_tags(final_path, track)
                 return QobuzDownloadResult(
                     ok=True,
                     path=final_path,
@@ -662,6 +679,17 @@ class QobuzEngine:
                 time.sleep(min(4.0, 0.4 * (2 ** attempt)))
         return False
 
+    def _fetch_cover_bytes(self, track: QobuzTrack) -> tuple[bytes, str] | None:
+        if track.cover_url:
+            try:
+                c_resp = self._session.get(track.cover_url, timeout=8)
+                if c_resp.status_code == 200 and 100 < len(c_resp.content) <= 8 * 1024 * 1024:
+                    mime = 'image/png' if c_resp.content[:8] == b'\x89PNG\r\n\x1a\n' else 'image/jpeg'
+                    return c_resp.content, mime
+            except Exception:
+                pass
+        return None
+
     def _embed_flac_tags(self, flac_path: Path, track: QobuzTrack) -> None:
         try:
             from mutagen.flac import FLAC, Picture
@@ -670,23 +698,96 @@ class QobuzEngine:
                 audio['title'] = track.title
             if track.artist:
                 audio['artist'] = track.artist
+            if track.album_artist or track.artist:
+                audio['albumartist'] = track.album_artist or track.artist
             if track.album:
                 audio['album'] = track.album
+            if track.track_number > 0:
+                audio['tracknumber'] = str(track.track_number)
+            if track.disc_number > 0:
+                audio['discnumber'] = str(track.disc_number)
+            if track.genre:
+                audio['genre'] = track.genre
             if track.isrc:
                 audio['isrc'] = track.isrc
             if track.year:
                 audio['date'] = track.year
-            if track.cover_url and not audio.pictures:
-                try:
-                    c_resp = self._session.get(track.cover_url, timeout=8)
-                    if c_resp.status_code == 200 and 100 < len(c_resp.content) <= 8 * 1024 * 1024:
-                        pic = Picture()
-                        pic.type = 3
-                        pic.mime = 'image/png' if c_resp.content[:8] == b'\x89PNG\r\n\x1a\n' else 'image/jpeg'
-                        pic.data = c_resp.content
-                        audio.add_picture(pic)
-                except Exception:
-                    pass
+            if track.label:
+                audio['organization'] = track.label
+            if track.composer:
+                audio['composer'] = track.composer
+            if not audio.pictures:
+                cov = self._fetch_cover_bytes(track)
+                if cov:
+                    pic = Picture()
+                    pic.type = 3
+                    pic.mime = cov[1]
+                    pic.data = cov[0]
+                    audio.add_picture(pic)
             audio.save()
+        except Exception:
+            pass
+
+    def _embed_mp3_tags(self, mp3_path: Path, track: QobuzTrack) -> None:
+        """Grava metadados ID3v2 completos (título, artista, álbum, ano, gênero, ISRC, capa) no MP3 320 kbps."""
+        try:
+            from mutagen.id3 import (
+                APIC,
+                ID3,
+                ID3NoHeaderError,
+                TALB,
+                TCOM,
+                TCON,
+                TDRC,
+                TIT2,
+                TPE1,
+                TPE2,
+                TPOS,
+                TPUB,
+                TRCK,
+                TSRC,
+            )
+            try:
+                tags = ID3(str(mp3_path))
+            except ID3NoHeaderError:
+                tags = ID3()
+            if track.title:
+                tags.delall('TIT2')
+                tags.add(TIT2(encoding=3, text=track.title))
+            if track.artist:
+                tags.delall('TPE1')
+                tags.add(TPE1(encoding=3, text=track.artist))
+            if track.album_artist or track.artist:
+                tags.delall('TPE2')
+                tags.add(TPE2(encoding=3, text=track.album_artist or track.artist))
+            if track.album:
+                tags.delall('TALB')
+                tags.add(TALB(encoding=3, text=track.album))
+            if track.track_number > 0:
+                tags.delall('TRCK')
+                tags.add(TRCK(encoding=3, text=str(track.track_number)))
+            if track.disc_number > 0:
+                tags.delall('TPOS')
+                tags.add(TPOS(encoding=3, text=str(track.disc_number)))
+            if track.genre:
+                tags.delall('TCON')
+                tags.add(TCON(encoding=3, text=track.genre))
+            if track.year:
+                tags.delall('TDRC')
+                tags.add(TDRC(encoding=3, text=track.year))
+            if track.isrc:
+                tags.delall('TSRC')
+                tags.add(TSRC(encoding=3, text=track.isrc))
+            if track.label:
+                tags.delall('TPUB')
+                tags.add(TPUB(encoding=3, text=track.label))
+            if track.composer:
+                tags.delall('TCOM')
+                tags.add(TCOM(encoding=3, text=track.composer))
+            if not tags.getall('APIC'):
+                cov = self._fetch_cover_bytes(track)
+                if cov:
+                    tags.add(APIC(encoding=3, mime=cov[1], type=3, desc='Cover', data=cov[0]))
+            tags.save(str(mp3_path), v2_version=3)
         except Exception:
             pass

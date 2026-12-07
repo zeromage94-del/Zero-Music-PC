@@ -100,10 +100,27 @@ def translate_lines(lines: list[str], api_base: str, api_key: str, model: str, t
     if not lines:
         return []
     http = session or requests
-    r = http.post(api_base.rstrip('/') + '/chat/completions', timeout=timeout,
-                  headers={'Authorization': f'Bearer {api_key}', 'Content-Type': 'application/json'},
-                  json={'model': model, 'temperature': 0.3, 'messages': translation_messages(lines, target_lang)})
-    if r.status_code != 200:
-        raise RuntimeError(f'Serviço de tradução respondeu HTTP {r.status_code}')
-    content = (((r.json().get('choices') or [{}])[0]).get('message') or {}).get('content', '')
-    return parse_translation(content, len(lines))
+    headers = {'Authorization': f'Bearer {api_key}', 'Content-Type': 'application/json'}
+    if 'openrouter.ai' in (api_base or '').lower():
+        headers['HTTP-Referer'] = 'https://github.com/zeromage94-del/Zero-Music-PC'
+        headers['X-OpenRouter-Title'] = 'Zero Music Desktop'
+    payload = {
+        'model': model,
+        'temperature': 0.25,
+        'max_tokens': 4096,
+        'messages': translation_messages(lines, target_lang),
+    }
+    last_err = ''
+    for attempt in range(2):
+        r = http.post(api_base.rstrip('/') + '/chat/completions', timeout=timeout, headers=headers, json=dict(payload))
+        if r.status_code in (429, 502, 503, 504) and attempt == 0:
+            last_err = f'HTTP {r.status_code}'
+            continue
+        if r.status_code != 200:
+            raise RuntimeError(f'Serviço de tradução respondeu HTTP {r.status_code}')
+        content = (((r.json().get('choices') or [{}])[0]).get('message') or {}).get('content', '')
+        if content and str(content).strip():
+            return parse_translation(str(content), len(lines))
+        payload['max_tokens'] = 8192
+        last_err = 'resposta vazia do modelo'
+    raise RuntimeError(f'Serviço de tradução falhou: {last_err or "sem conteúdo"}')
