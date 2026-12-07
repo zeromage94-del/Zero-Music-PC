@@ -83,6 +83,11 @@ from daily_mixes import (
     clean_stale_part_files,
     inspect_audio_file,
 )
+from ai_playlist import (
+    DEFAULT_OPENROUTER_MODEL,
+    generate_ai_playlist,
+    verify_openrouter_connection,
+)
 from tidal_engine import (
     download_tidal_resource_native,
     download_ytdlp_native,
@@ -4536,6 +4541,34 @@ class MainWindow(QMainWindow):
         self.deps_label.setObjectName('sub')
         acc_t.addWidget(self.deps_label)
 
+        acc_ai = self._card(layout)
+        acc_ai.addWidget(QLabel('<b>IA OpenRouter (Criação Inteligente de Playlists • Free Router)</b>'))
+        ai_form = QFormLayout()
+        self.openrouter_key_edit = QLineEdit(str(self.settings.value('openrouterApiKey', '') or ''))
+        self.openrouter_key_edit.setEchoMode(QLineEdit.Password)
+        self.openrouter_key_edit.setPlaceholderText('sk-or-v1-... (mascarado)')
+        self.openrouter_model_edit = QLineEdit(
+            str(self.settings.value('openrouterModel', DEFAULT_OPENROUTER_MODEL) or DEFAULT_OPENROUTER_MODEL)
+        )
+        self.openrouter_model_edit.setPlaceholderText(DEFAULT_OPENROUTER_MODEL)
+        ai_form.addRow('Chave OpenRouter:', self.openrouter_key_edit)
+        ai_form.addRow('Modelo / Roteador:', self.openrouter_model_edit)
+        acc_ai.addLayout(ai_form)
+        ai_btns = QHBoxLayout()
+        b_ai_save = QPushButton('Salvar OpenRouter')
+        b_ai_save.setObjectName('primary')
+        b_ai_save.clicked.connect(self._save_openrouter_settings)
+        b_ai_test = QPushButton('Testar OpenRouter')
+        b_ai_test.clicked.connect(self._test_openrouter_api)
+        ai_btns.addWidget(b_ai_save)
+        ai_btns.addWidget(b_ai_test)
+        ai_btns.addStretch()
+        acc_ai.addLayout(ai_btns)
+        self.openrouter_status_label = QLabel('Use openrouter/free para criar playlists com IA sem custo.')
+        self.openrouter_status_label.setWordWrap(True)
+        self.openrouter_status_label.setObjectName('sub')
+        acc_ai.addWidget(self.openrouter_status_label)
+
         layout.addStretch()
         scroll.setWidget(page)
         self.stack.addWidget(scroll)
@@ -4573,6 +4606,11 @@ class MainWindow(QMainWindow):
         b_dmix.setToolTip('Daily Mixes inteligentes gerados a partir do seu histórico real e biblioteca local')
         b_dmix.clicked.connect(self.explore_load_daily_mixes)
         chips_row.addWidget(b_dmix)
+        b_ai_pl = QPushButton('✨ Criar Playlist IA')
+        b_ai_pl.setObjectName('chip')
+        b_ai_pl.setToolTip('Cria uma playlist personalizada via OpenRouter (openrouter/free)')
+        b_ai_pl.clicked.connect(self.explore_create_ai_playlist)
+        chips_row.addWidget(b_ai_pl)
         curation_cats = [
             ('🎹 Eletrônica', 'eletronica', 'Eletrônica Global'),
             ('🎸 Rock && Indie', 'rock_indie', 'Rock & Indie'),
@@ -5129,6 +5167,88 @@ class MainWindow(QMainWindow):
             mode_txt = 'baseado no seu histórico real' if hist_cnt > 0 else 'Sugestões Iniciais da sua biblioteca'
             self.explore_status_lbl.setText(
                 f'👑 {len(mixes)} mixes gerados ({mode_txt} • {lib_cnt} faixas analisadas) — clique em um card acima!'
+            )
+
+        self._run_bg(task, done)
+
+    def _save_openrouter_settings(self):
+        key = self.openrouter_key_edit.text().strip() if hasattr(self, 'openrouter_key_edit') else ''
+        model = (
+            self.openrouter_model_edit.text().strip()
+            if hasattr(self, 'openrouter_model_edit')
+            else DEFAULT_OPENROUTER_MODEL
+        ) or DEFAULT_OPENROUTER_MODEL
+        self.settings.setValue('openrouterApiKey', key)
+        self.settings.setValue('openrouterModel', model)
+        if hasattr(self, 'openrouter_status_label'):
+            if key:
+                self.openrouter_status_label.setText(
+                    f'Chave OpenRouter salva localmente (mascarada) • modelo: {model}.'
+                )
+            else:
+                self.openrouter_status_label.setText('Chave OpenRouter limpa.')
+
+    def _test_openrouter_api(self):
+        self._save_openrouter_settings()
+        key = str(self.settings.value('openrouterApiKey', '') or '').strip()
+        model = str(self.settings.value('openrouterModel', DEFAULT_OPENROUTER_MODEL) or DEFAULT_OPENROUTER_MODEL).strip()
+        if not key:
+            if hasattr(self, 'openrouter_status_label'):
+                self.openrouter_status_label.setText('Informe sua chave OpenRouter antes de testar.')
+            return
+        if hasattr(self, 'openrouter_status_label'):
+            self.openrouter_status_label.setText(f'Testando conexão OpenRouter ({model})...')
+
+        def task():
+            return verify_openrouter_connection(key, model=model)
+
+        def done(res, err):
+            if err or not res:
+                if hasattr(self, 'openrouter_status_label'):
+                    self.openrouter_status_label.setText(f'⚠ Erro OpenRouter: {err}')
+                return
+            if hasattr(self, 'openrouter_status_label'):
+                self.openrouter_status_label.setText(
+                    f'✅ OpenRouter conectado! Modelo ativo: {res.get("model_used")}'
+                )
+
+        self._run_bg(task, done)
+
+    def explore_create_ai_playlist(self):
+        key = str(self.settings.value('openrouterApiKey', '') or '').strip()
+        model = str(self.settings.value('openrouterModel', DEFAULT_OPENROUTER_MODEL) or DEFAULT_OPENROUTER_MODEL).strip()
+        if not key:
+            QMessageBox.information(
+                self,
+                APP,
+                'Configure sua chave OpenRouter em Configurações (modelo padrão: openrouter/free) para criar playlists com IA.',
+            )
+            return
+        prompt, ok = QInputDialog.getText(
+            self,
+            f'{APP} — Criar Playlist com IA',
+            'Descreva o estilo, humor ou ocasião da playlist (ex.: "Rock clássico para estrada à noite"):',
+        )
+        if not ok or not prompt.strip():
+            return
+        self.explore_hero_badge.setText(f'PLAYLIST IA • {model}')
+        self.explore_hero_title.setText('Criando Playlist com IA...')
+        self.explore_status_lbl.setText(f'Consultando OpenRouter ({model}) para "{prompt.strip()}"...')
+
+        def task():
+            return generate_ai_playlist(prompt.strip(), api_key=key, model=model, max_tracks=15)
+
+        def done(pl, err):
+            if err or not pl:
+                self.explore_status_lbl.setText(f'Erro ao criar playlist IA: {err}')
+                return
+            self._populate_explore_table(
+                pl.tracks,
+                hero_title=pl.title,
+                hero_badge=f'IA • {pl.model_used}',
+            )
+            self.explore_status_lbl.setText(
+                f'✨ {len(pl.tracks)} faixas criadas por IA ({pl.model_used}) — {pl.description}'
             )
 
         self._run_bg(task, done)
