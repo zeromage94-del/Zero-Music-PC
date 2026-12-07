@@ -54,7 +54,8 @@ class _BotWatch:
 def _check(text) -> None:
     if isinstance(text, (bytes, bytearray)):
         text = bytes(text).decode('utf-8', 'replace')
-    if 'confirm you' in text and 'not a bot' in text:
+    low = text.lower()
+    if 'confirm you' in low and ('not a bot' in low or 'human' in low or 'from bots' in low):
         _bot_blocked.append('bot')
 
 
