@@ -10,6 +10,8 @@ class PackagingTests(unittest.TestCase):
             'build_windows.ps1',
             'packaging/ZeroMusic.iss',
             'version.py',
+            'audio_audit.py',
+            'tag_editor.py',
             'app.py',
             'app_updater.py',
             'download_queue_store.py',
@@ -24,6 +26,8 @@ class PackagingTests(unittest.TestCase):
     def test_entrypoints_parse(self):
         for rel in (
             'version.py',
+            'audio_audit.py',
+            'tag_editor.py',
             'app.py',
             'app_updater.py',
             'download_queue_store.py',

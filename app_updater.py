@@ -92,3 +92,44 @@ def check_for_update(
     if info and is_newer_version(info.version, current_version):
         return info
     return None
+
+
+def download_installer(
+    setup_url: str,
+    dest_dir,
+    *,
+    filename: str = 'ZeroMusic_Update_Setup.exe',
+    timeout_s: float = 45.0,
+):
+    """Baixa o instalador Windows (.exe) validando cabeçalho PE ('MZ') antes de salvar."""
+    from pathlib import Path
+    if not setup_url or not setup_url.startswith(('https://', 'http://')):
+        raise ValueError('URL do instalador inválida.')
+    out_dir = Path(dest_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    target = out_dir / filename
+    tmp = target.with_suffix('.exe.part')
+    req = Request(setup_url, headers={'User-Agent': f'ZeroMusicPC/{APP_VERSION}'})
+    total = 0
+    first_chunk = b''
+    try:
+        with urlopen(req, timeout=timeout_s) as resp, tmp.open('wb') as fh:
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                if not first_chunk:
+                    first_chunk = chunk[:2]
+                fh.write(chunk)
+                total += len(chunk)
+        if total < 2 or first_chunk != b'MZ':
+            raise ValueError('Arquivo baixado não é um executável Windows válido (cabeçalho MZ ausente).')
+        tmp.replace(target)
+        return target
+    except Exception:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+        raise

@@ -6,8 +6,9 @@ import unittest
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from lan_sync import LanSyncServer
+from lan_sync import DISCOVERY_PROBE_TOKEN, LanSyncServer
 from library_sync import build_sync_payload
+import socket
 
 
 class LanSyncServerTests(unittest.TestCase):
@@ -24,9 +25,19 @@ class LanSyncServerTests(unittest.TestCase):
             received.append(bundle)
             return {'added': len(bundle.get('favorites') or [])}
 
-        srv = LanSyncServer(export_fn, import_fn, bind_host='127.0.0.1', port=0, token='654321')
+        srv = LanSyncServer(export_fn, import_fn, bind_host='127.0.0.1', port=0, token='654321', discovery_port=0)
         url = srv.start()
         try:
+            # Descoberta UDP na rede local responde com a URL e token corretos
+            disc_port = srv._disc_sock.getsockname()[1]
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as cli:
+                cli.settimeout(2.0)
+                cli.sendto(DISCOVERY_PROBE_TOKEN, ('127.0.0.1', disc_port))
+                raw_reply, _ = cli.recvfrom(1024)
+            disc = json.loads(raw_reply.decode('utf-8'))
+            self.assertEqual(disc['app'], 'ZeroMusicSync')
+            self.assertEqual(disc['url'], url)
+            self.assertEqual(disc['token'], '654321')
             # Token inválido -> 403
             bad_url = url.replace('654321', '000000')
             with self.assertRaises(HTTPError) as ctx:

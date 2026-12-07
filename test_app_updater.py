@@ -33,7 +33,27 @@ class AppUpdaterTests(unittest.TestCase):
 
     def test_check_for_update_handles_offline_silently(self):
         with patch.object(app_updater, 'fetch_latest_release', side_effect=OSError('offline')):
-            self.assertIsNone(app_updater.check_for_update('1.8.0'))
+            self.assertIsNone(app_updater.check_for_update('1.9.0'))
+
+    def test_download_installer_validates_pe_mz_header(self):
+        import io
+        from pathlib import Path
+        import tempfile
+
+        class _FakeResp(io.BytesIO):
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                self.close()
+
+        with tempfile.TemporaryDirectory() as td:
+            with patch.object(app_updater, 'urlopen', return_value=_FakeResp(b'MZ' + b'\x00' * 128)):
+                out = app_updater.download_installer('https://example.com/setup.exe', Path(td))
+                self.assertTrue(out.is_file())
+                self.assertEqual(out.read_bytes()[:2], b'MZ')
+            with patch.object(app_updater, 'urlopen', return_value=_FakeResp(b'<html>not exe</html>')):
+                with self.assertRaises(ValueError):
+                    app_updater.download_installer('https://example.com/bad.exe', Path(td), filename='bad.exe')
 
 
 if __name__ == '__main__':

@@ -17,6 +17,10 @@ from urllib.parse import parse_qs, urlparse
 from library_sync import build_sync_payload, parse_portable_library
 
 
+DISCOVERY_UDP_PORT = 47821
+DISCOVERY_PROBE_TOKEN = b'ZERO_SYNC_DISCOVER'
+
+
 def detect_lan_ip() -> str:
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
@@ -38,6 +42,8 @@ class LanSyncServer:
         bind_host: str = '0.0.0.0',
         port: int = 0,
         token: str | None = None,
+        enable_discovery: bool = True,
+        discovery_port: int = DISCOVERY_UDP_PORT,
     ) -> None:
         self._export_provider = export_provider
         self._import_consumer = import_consumer
@@ -47,6 +53,11 @@ class LanSyncServer:
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._port = port
+        self._enable_discovery = enable_discovery
+        self._discovery_port = discovery_port
+        self._disc_stop = threading.Event()
+        self._disc_sock: socket.socket | None = None
+        self._disc_thread: threading.Thread | None = None
 
     @property
     def port(self) -> int:
@@ -119,9 +130,60 @@ class LanSyncServer:
         self._httpd.daemon_threads = True
         self._thread = threading.Thread(target=self._httpd.serve_forever, name='ZeroLanSync', daemon=True)
         self._thread.start()
+        if self._enable_discovery:
+            self._start_discovery_responder()
         return self.url
 
+    def _start_discovery_responder(self) -> None:
+        self._disc_stop.clear()
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind((self.bind_host, self._discovery_port))
+            sock.settimeout(0.5)
+            self._disc_sock = sock
+        except OSError:
+            self._disc_sock = None
+            return
+
+        def loop() -> None:
+            while not self._disc_stop.is_set() and self._disc_sock is not None:
+                try:
+                    data, addr = self._disc_sock.recvfrom(512)
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                if DISCOVERY_PROBE_TOKEN not in data:
+                    continue
+                reply = json.dumps({
+                    'app': 'ZeroMusicSync',
+                    'version': 1,
+                    'host': '127.0.0.1' if self.bind_host == '127.0.0.1' else detect_lan_ip(),
+                    'port': self.port,
+                    'token': self.token,
+                    'url': self.url,
+                    'deviceName': socket.gethostname(),
+                }, ensure_ascii=False).encode('utf-8')
+                try:
+                    self._disc_sock.sendto(reply, addr)
+                except OSError:
+                    pass
+
+        self._disc_thread = threading.Thread(target=loop, name='ZeroLanSyncDiscover', daemon=True)
+        self._disc_thread.start()
+
     def stop(self) -> None:
+        self._disc_stop.set()
+        if self._disc_sock is not None:
+            try:
+                self._disc_sock.close()
+            except OSError:
+                pass
+            self._disc_sock = None
+        if self._disc_thread is not None:
+            self._disc_thread.join(timeout=1.5)
+            self._disc_thread = None
         if self._httpd is not None:
             try:
                 self._httpd.shutdown()

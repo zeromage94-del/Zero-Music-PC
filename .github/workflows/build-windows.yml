@@ -95,6 +95,13 @@ jobs:
             - `ZeroMusic_Setup_v${{ env.ZM_RELEASE_VERSION }}_Windows_x64.exe`: instalador (não exige administrador)
             - `ZeroMusic_Portatil_v${{ env.ZM_RELEASE_VERSION }}_Windows_x64.zip`: versão portátil, é só extrair e abrir `ZeroMusic.exe`
 
+            Novidades da v1.9.0:
+            - Refatoração modular progressiva (`audio_audit.py` e `tag_editor.py` extraídos do núcleo `app.py`).
+            - Editor rápido de tags e capa embutida direto na Biblioteca (FLAC/MP3/M4A).
+            - Sincronização Wi-Fi com descoberta automática UDP na rede local (o Android encontra o PC em 1 toque).
+            - Controle de prioridade na fila de downloads ("Priorizar próxima" para furar a fila).
+            - Atualização em 1 clique no Windows com download validado do instalador (`MZ`) e execução direta.
+
             Novidades da v1.8.0:
             - Versionamento dinâmico unificado nos artefatos (Setup e Portátil agora refletem automaticamente a versão real da release).
             - Verificador de atualizações integrado ao GitHub Releases direto pelo Zero Music PC.

@@ -106,10 +106,12 @@ from library_sync import (
     parse_portable_library,
 )
 from version import APP_VERSION
-from app_updater import check_for_update
+from app_updater import check_for_update, download_installer
+from audio_audit import audit_audio_file, ffprobe_audit, read_artist_album
 from download_queue_store import clear_download_state, load_download_state, save_download_state
 from lan_sync import LanSyncServer
 from library_repair import extract_retry_tracks, remove_orphan_parts, scan_library_for_repair
+from tag_editor import read_track_tags, write_track_tags
 from tidal_engine import (
     download_tidal_resource_native,
     download_ytdlp_native,
@@ -1103,131 +1105,17 @@ def executable(name: str) -> str | None:
 
 
 def _ffprobe_audit(filepath: Path) -> tuple[str, str, str, str] | None:
-    ffp = executable('ffprobe')
-    try:
-        if not ffp or not filepath.is_file() or filepath.stat().st_size <= 0:
-            return None
-    except OSError:
-        return None
-    try:
-        res = subprocess.run(
-            [ffp, '-v', 'error', '-show_format', '-show_streams', '-of', 'json', str(filepath)],
-            capture_output=True, text=True, timeout=8, errors='replace', creationflags=NO_WINDOW,
-        )
-        if res.returncode != 0 or not res.stdout.strip():
-            return None
-        info = json.loads(res.stdout)
-    except Exception:
-        return None
-    streams = info.get('streams') or []
-    fmt_info = info.get('format') or {}
-    tags = {str(k).lower(): v for k, v in (fmt_info.get('tags') or {}).items()}
-    audio_stream = next((s for s in streams if s.get('codec_type') == 'audio'), None)
-    if not audio_stream:
-        return None
-    has_pic = any(
-        s.get('codec_type') == 'video' and ((s.get('disposition') or {}).get('attached_pic') == 1 or s.get('codec_name') in ('mjpeg', 'png'))
-        for s in streams
-    )
-    codec = str(audio_stream.get('codec_name') or filepath.suffix.lstrip('.')).upper()
-    title = str(tags.get('title') or filepath.stem)
-    sr = int(audio_stream.get('sample_rate') or 0)
-    bits = int(audio_stream.get('bits_per_raw_sample') or audio_stream.get('bits_per_sample') or 0)
-    if bits <= 0:
-        sfmt = str(audio_stream.get('sample_fmt') or '')
-        if '32' in sfmt:
-            bits = 24
-        elif '16' in sfmt:
-            bits = 16
-    if codec == 'FLAC' and sr > 0:
-        bits_label = f'{bits} bits' if bits > 0 else 'FLAC'
-        return title, 'FLAC', f'{bits_label} / {sr / 1000:g} kHz', ('Sim' if has_pic else 'Não')
-    br = int(audio_stream.get('bit_rate') or fmt_info.get('bit_rate') or 0)
-    try:
-        dur = float(audio_stream.get('duration') or fmt_info.get('duration') or 0)
-    except (TypeError, ValueError):
-        dur = 0.0
-    if sr <= 0 and br <= 0 and dur <= 0:
-        return None
-    if br > 0:
-        qual = f'~{round(br / 1000)} kbps' + (f' • {sr / 1000:g} kHz' if sr else '')
-    elif sr > 0:
-        qual = f'{sr / 1000:g} kHz'
-    else:
-        qual = 'Qualidade padrão'
-    return title, codec, qual, ('Sim' if has_pic else 'Não')
+    return ffprobe_audit(filepath, executable)
 
 
 def flac_audit(filepath: Path) -> tuple[str, str, str, str]:
     """Return display title, format, actual signal parameters and cover flag (with ffprobe fallback)."""
-    ext = filepath.suffix.lower()
-    if ext not in AUDIO_DOWNLOAD_EXTS:
-        raise ValueError('Extensão não compatível')
-    if not filepath.is_file() or filepath.stat().st_size <= 0:
-        raise ValueError('Arquivo de áudio vazio (0 bytes)')
-    if ext == '.flac':
-        try:
-            from mutagen.flac import FLAC
-            data = FLAC(filepath)
-            title = (data.get('title') or [filepath.stem])[0]
-            return (
-                str(title),
-                'FLAC',
-                f'{data.info.bits_per_sample} bits / {data.info.sample_rate / 1000:g} kHz',
-                ('Sim' if data.pictures else 'Não'),
-            )
-        except Exception:
-            probed = _ffprobe_audit(filepath)
-            if probed:
-                return probed
-            raise
-    try:
-        from mutagen import File
-        data = File(filepath)
-        easy = File(filepath, easy=True)
-        codec = ext[1:].upper()
-        rate = getattr(getattr(data, 'info', None), 'bitrate', 0)
-        sr = getattr(getattr(data, 'info', None), 'sample_rate', 0)
-        if rate:
-            quality = f'~{round(rate / 1000)} kbps' + (f' • {sr / 1000:g} kHz' if sr else ' (lossy)')
-        else:
-            probed = _ffprobe_audit(filepath)
-            if probed:
-                return probed
-            if data is None:
-                raise ValueError('Arquivo de áudio inválido ou corrompido')
-            quality = 'Qualidade não verificada'
-        cover = 'Não'
-        title = filepath.stem
-        if easy and easy.get('title'):
-            title = str(easy['title'][0])
-        elif data and data.tags and codec == 'M4A':
-            raw_title = data.tags.get('©nam')
-            if isinstance(raw_title, list) and raw_title:
-                title = str(raw_title[0])
-        if data and data.tags:
-            cover = 'Sim' if ('covr' in data.tags or any(str(k).startswith(('APIC', 'metadata_block_picture')) for k in data.tags.keys())) else 'Não'
-        return str(title), codec, quality, cover
-    except Exception:
-        probed = _ffprobe_audit(filepath)
-        if probed:
-            return probed
-        raise
+    return audit_audio_file(filepath, executable, AUDIO_DOWNLOAD_EXTS)
 
 
 def track_artist_album(filepath: Path) -> tuple[str, str]:
     """Read artist and album tags safely from any audio file."""
-    try:
-        from mutagen import File
-        easy = File(filepath, easy=True)
-        if easy:
-            art = str((easy.get('artist') or easy.get('albumartist') or [''])[0]).strip()
-            alb = str((easy.get('album') or [''])[0]).strip()
-            if art or alb:
-                return art, alb
-    except Exception:
-        pass
-    return '', ''
+    return read_artist_album(filepath)
 
 
 def load_download_history(path: Path | None = None) -> list[dict]:
@@ -5559,6 +5447,10 @@ class MainWindow(QMainWindow):
         self.retry_failed_btn.setToolTip('Reprocessa apenas as faixas que falharam no último download, sem baixar novamente o que já deu certo')
         self.retry_failed_btn.clicked.connect(self.retry_failed_downloads)
         hdr.addWidget(self.retry_failed_btn)
+        self.prioritize_btn = ZButton('⬆ Priorizar')
+        self.prioritize_btn.setToolTip('Move o item selecionado na fila para ser o próximo a baixar imediatamente')
+        self.prioritize_btn.clicked.connect(self.prioritize_selected_queue_item)
+        hdr.addWidget(self.prioritize_btn)
         self.pause_btn = ZButton('⏸ Pausar Fila')
         self.pause_btn.clicked.connect(self.toggle_pause_queue)
         hdr.addWidget(self.pause_btn)
@@ -5712,7 +5604,12 @@ class MainWindow(QMainWindow):
                           'Usa as tags existentes, o nome do arquivo e o MusicBrainz (ISRC primeiro). Só preenche o que falta.')
         b_meta.clicked.connect(self.run_metadata_recovery)
         self.lib_meta_btn = b_meta
-        for btn in (b_spec, b_audit, b_comp, b_watch, b_send, b_m3u8, b_open, b_health, b_meta):
+        b_tags = ZButton('✏ Editar Tags/Capa')
+        b_tags.setObjectName('chip')
+        b_tags.setToolTip('Edita rapidamente título, artista, álbum e capa embutida da faixa selecionada (FLAC/MP3/M4A)')
+        b_tags.clicked.connect(self.edit_selected_track_tags)
+        self.lib_tags_btn = b_tags
+        for btn in (b_spec, b_audit, b_comp, b_watch, b_send, b_m3u8, b_open, b_health, b_meta, b_tags):
             act_bar.addWidget(btn)
         act_bar.addWidget(self.lib_eq_combo)
         act_bar.addStretch()
@@ -11809,29 +11706,144 @@ class MainWindow(QMainWindow):
         QMessageBox.information(
             self,
             f'{APP} — Sincronização Wi-Fi (PC ↔ Android)',
-            f'Servidor local ativo na sua rede Wi-Fi!\n\n'
-            f'No Zero Player Android, abra Configurações › Backup e Restauração › Sincronizar via Wi-Fi e cole:\n\n'
+            f'Servidor local ativo na sua rede Wi-Fi (com descoberta automática UDP)!\n\n'
+            f'No Zero Player Android, abra Configurações › Backup e Restauração › Sincronizar via Wi-Fi e toque em "Detectar PC na rede" (ou cole o endereço abaixo):\n\n'
             f'{url}\n\n'
             f'Código de pareamento: {srv.token}\n'
-            f'(O endereço já foi copiado para a área de transferência. Clique em OK apenas quando terminar de sincronizar.)',
+            f'(Endereço já copiado para a área de transferência. Clique em OK apenas quando terminar de sincronizar.)',
         )
         srv.stop()
         self._lan_sync_server = None
+
+    def prioritize_selected_queue_item(self) -> bool:
+        """Move o item selecionado da tabela de Downloads para o topo da fila pendente."""
+        row = self.table.currentRow()
+        if row < 0:
+            QMessageBox.information(self, APP, 'Selecione uma música/playlist na fila de downloads para priorizar.')
+            return False
+        for idx, item in enumerate(self.queue):
+            if len(item) >= 3 and item[2] == row:
+                if idx > 0:
+                    chosen = self.queue.pop(idx)
+                    self.queue.insert(0, chosen)
+                if self.table.item(row, 3):
+                    self.table.item(row, 3).setText('⬆ Próxima da fila')
+                self._log(f'⬆ Item da linha {row + 1} movido para o topo da fila de downloads.')
+                return True
+        QMessageBox.information(self, APP, 'O item selecionado já está baixando ou já foi finalizado.')
+        return False
+
+    def edit_selected_track_tags(self):
+        """Abre editor rápido de tags (título, artista, álbum e capa) para a faixa selecionada na Biblioteca."""
+        row = self.lib_table.currentRow()
+        if row < 0 or not self.lib_table.item(row, 0):
+            QMessageBox.information(self, APP, 'Selecione uma música na Biblioteca para editar tags ou capa.')
+            return
+        path_str = str(self.lib_table.item(row, 0).data(Qt.UserRole) or '')
+        p = Path(path_str)
+        if not p.is_file():
+            QMessageBox.warning(self, APP, 'Arquivo não encontrado no disco.')
+            return
+        try:
+            cur = read_track_tags(p)
+        except Exception as exc:
+            QMessageBox.warning(self, APP, f'Não foi possível ler as tags deste arquivo: {exc}')
+            return
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f'Editar Tags e Capa — {p.name}')
+        dlg.setMinimumWidth(460)
+        lay = QVBoxLayout(dlg)
+        ed_title = QLineEdit(cur.title)
+        ed_artist = QLineEdit(cur.artist)
+        ed_album = QLineEdit(cur.album)
+        cover_bytes: list[bytes] = []
+        cover_lbl = QLabel('Capa embutida atual: Sim' if cur.has_cover else 'Capa embutida atual: Não')
+
+        def pick_cover():
+            fn, _ = QFileDialog.getOpenFileName(dlg, 'Escolher imagem de capa', str(p.parent), 'Imagens (*.jpg *.jpeg *.png *.webp)')
+            if fn:
+                try:
+                    cover_bytes.clear()
+                    cover_bytes.append(Path(fn).read_bytes())
+                    cover_lbl.setText(f'Nova capa selecionada: {Path(fn).name}')
+                except OSError as exc:
+                    QMessageBox.warning(dlg, APP, f'Erro ao ler imagem: {exc}')
+
+        lay.addWidget(QLabel('Título:'))
+        lay.addWidget(ed_title)
+        lay.addWidget(QLabel('Artista:'))
+        lay.addWidget(ed_artist)
+        lay.addWidget(QLabel('Álbum:'))
+        lay.addWidget(ed_album)
+        lay.addWidget(cover_lbl)
+        b_cov = ZButton('🖼 Escolher nova capa (JPG/PNG)…')
+        b_cov.clicked.connect(pick_cover)
+        lay.addWidget(b_cov)
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+        b_cancel = ZButton('Cancelar')
+        b_cancel.clicked.connect(dlg.reject)
+        b_save = ZButton('Salvar tags')
+        b_save.setObjectName('primary')
+        b_save.clicked.connect(dlg.accept)
+        btn_row.addWidget(b_cancel)
+        btn_row.addWidget(b_save)
+        lay.addLayout(btn_row)
+
+        if dlg.exec() != QDialog.Accepted:
+            return
+        try:
+            write_track_tags(
+                p,
+                title=ed_title.text(),
+                artist=ed_artist.text(),
+                album=ed_album.text(),
+                cover_bytes=(cover_bytes[0] if cover_bytes else None),
+            )
+            self._log(f'✏ Tags atualizadas em {p.name}')
+            self.scan_library(force=True)
+        except Exception as exc:
+            QMessageBox.warning(self, APP, f'Falha ao gravar tags: {exc}')
 
     def _show_update_available_dialog(self, info):
         notes_preview = (info.notes or 'Nova versão disponível no GitHub.').strip()
         if len(notes_preview) > 700:
             notes_preview = notes_preview[:700].rstrip() + '…'
+        has_setup = bool(getattr(info, 'setup_url', ''))
         target_url = info.setup_url or info.portable_url or info.html_url
+        prompt = (
+            f'Versão atual: v{APP_VERSION}\nNova versão: {info.tag_name}\n\n{notes_preview}\n\n'
+            + ('Deseja baixar e iniciar o instalador automaticamente agora?' if has_setup else 'Deseja abrir a página de download agora?')
+        )
         resp = QMessageBox.question(
             self,
             f'{APP} — Nova atualização disponível ({info.tag_name})',
-            f'Versão atual: v{APP_VERSION}\nNova versão: {info.tag_name}\n\n{notes_preview}\n\n'
-            f'Deseja abrir o download agora?',
+            prompt,
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.Yes,
         )
-        if resp == QMessageBox.Yes and target_url:
+        if resp != QMessageBox.Yes or not target_url:
+            return
+        if has_setup and os.name == 'nt':
+            self._log(f'⬇ Baixando instalador {info.tag_name}...')
+            fname = f'ZeroMusic_Setup_v{info.version}_Windows_x64.exe'
+
+            def task_dl():
+                return download_installer(info.setup_url, app_data() / 'updates', filename=fname)
+
+            def done_dl(exe_path, err):
+                if err or not exe_path:
+                    QMessageBox.warning(self, APP, f'Não foi possível baixar o instalador ({err}). Abrindo no navegador.')
+                    QDesktopServices.openUrl(QUrl(info.html_url))
+                    return
+                try:
+                    os.startfile(str(exe_path))
+                except OSError:
+                    QDesktopServices.openUrl(QUrl.fromLocalFile(str(exe_path)))
+
+            self._run_bg(task_dl, done_dl)
+        else:
             QDesktopServices.openUrl(QUrl(target_url))
 
     def _check_app_updates_silent(self):
