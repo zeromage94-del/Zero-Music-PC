@@ -5858,12 +5858,12 @@ class MainWindow(QMainWindow):
         q_form = QFormLayout()
         self.qobuz_app_id_edit = QLineEdit(str(self.settings.value('qobuzAppId', '') or ''))
         self.qobuz_app_id_edit.setPlaceholderText('App ID Qobuz')
-        self.qobuz_token_edit = QLineEdit(str(self.settings.value('qobuzUserToken', '') or ''))
+        self.qobuz_token_edit = QLineEdit(self._read_vault_secret('qobuz-user-token', 'qobuzUserToken'))
         self.qobuz_token_edit.setEchoMode(QLineEdit.Password)
-        self.qobuz_token_edit.setPlaceholderText('User Auth Token (mascarado)')
-        self.qobuz_secrets_edit = QLineEdit(str(self.settings.value('qobuzAppSecrets', '') or ''))
+        self.qobuz_token_edit.setPlaceholderText('User Auth Token (cofre Windows)')
+        self.qobuz_secrets_edit = QLineEdit(self._read_vault_secret('qobuz-app-secrets', 'qobuzAppSecrets'))
         self.qobuz_secrets_edit.setEchoMode(QLineEdit.Password)
-        self.qobuz_secrets_edit.setPlaceholderText('App Secret(s) separados por vírgula (mascarado)')
+        self.qobuz_secrets_edit.setPlaceholderText('App Secret(s) separados por vírgula (cofre Windows)')
         q_form.addRow('App ID:', self.qobuz_app_id_edit)
         q_form.addRow('Token Qobuz:', self.qobuz_token_edit)
         q_form.addRow('App Secret(s):', self.qobuz_secrets_edit)
@@ -5899,9 +5899,9 @@ class MainWindow(QMainWindow):
         acc_ai = self._card(layout)
         acc_ai.addWidget(QLabel('<b>IA OpenRouter (Criação Inteligente de Playlists • Free Router)</b>'))
         ai_form = QFormLayout()
-        self.openrouter_key_edit = QLineEdit(str(self.settings.value('openrouterApiKey', '') or ''))
+        self.openrouter_key_edit = QLineEdit(self._read_vault_secret('openrouter-api-key', 'openrouterApiKey'))
         self.openrouter_key_edit.setEchoMode(QLineEdit.Password)
-        self.openrouter_key_edit.setPlaceholderText('sk-or-v1-... (mascarado)')
+        self.openrouter_key_edit.setPlaceholderText('sk-or-v1-... (cofre Windows)')
         self.openrouter_model_edit = QLineEdit(
             str(self.settings.value('openrouterModel', DEFAULT_OPENROUTER_MODEL) or DEFAULT_OPENROUTER_MODEL)
         )
@@ -6440,10 +6440,51 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.warning(self, APP, str(exc))
 
+    def _read_vault_secret(self, vault_key: str, legacy_setting: str = '') -> str:
+        """Lê segredo do Cofre de Credenciais (keyring), migrando automaticamente de QSettings se existir."""
+        val = ''
+        try:
+            import keyring
+            val = (keyring.get_password(APP_ID, vault_key) or '').strip()
+        except Exception:
+            val = ''
+        if val:
+            if legacy_setting and self.settings.contains(legacy_setting):
+                self.settings.remove(legacy_setting)
+            return val
+        if legacy_setting:
+            legacy = str(self.settings.value(legacy_setting, '') or '').strip()
+            if legacy:
+                self._write_vault_secret(vault_key, legacy, legacy_setting)
+                return legacy
+        return ''
+
+    def _write_vault_secret(self, vault_key: str, value: str, legacy_setting: str = '') -> None:
+        """Grava segredo no Cofre de Credenciais (keyring) e remove qualquer cópia em texto plano no registro."""
+        cleaned = (value or '').strip()
+        stored_in_vault = False
+        try:
+            import keyring
+            if cleaned:
+                keyring.set_password(APP_ID, vault_key, cleaned)
+            else:
+                try:
+                    keyring.delete_password(APP_ID, vault_key)
+                except Exception:
+                    pass
+            stored_in_vault = True
+        except Exception:
+            stored_in_vault = False
+        if legacy_setting:
+            if stored_in_vault or not cleaned:
+                self.settings.remove(legacy_setting)
+            else:
+                self.settings.setValue(legacy_setting, cleaned)
+
     def _build_qobuz_engine(self) -> QobuzEngine | None:
         app_id = str(self.settings.value('qobuzAppId', '') or '').strip()
-        token = str(self.settings.value('qobuzUserToken', '') or '').strip()
-        raw_secrets = str(self.settings.value('qobuzAppSecrets', '') or '').strip()
+        token = self._read_vault_secret('qobuz-user-token', 'qobuzUserToken')
+        raw_secrets = self._read_vault_secret('qobuz-app-secrets', 'qobuzAppSecrets')
         if not app_id or not token:
             return None
         secrets_list = [s.strip() for s in raw_secrets.split(',') if s.strip()]
@@ -6459,11 +6500,11 @@ class MainWindow(QMainWindow):
         token = self.qobuz_token_edit.text().strip() if hasattr(self, 'qobuz_token_edit') else ''
         secrets_raw = self.qobuz_secrets_edit.text().strip() if hasattr(self, 'qobuz_secrets_edit') else ''
         self.settings.setValue('qobuzAppId', app_id)
-        self.settings.setValue('qobuzUserToken', token)
-        self.settings.setValue('qobuzAppSecrets', secrets_raw)
+        self._write_vault_secret('qobuz-user-token', token, 'qobuzUserToken')
+        self._write_vault_secret('qobuz-app-secrets', secrets_raw, 'qobuzAppSecrets')
         if hasattr(self, 'qobuz_status_label'):
             if app_id and token:
-                self.qobuz_status_label.setText('Credenciais Qobuz salvas localmente (mascaradas). Clique em "Validar Conta Qobuz" para testar.')
+                self.qobuz_status_label.setText('Credenciais Qobuz salvas no cofre seguro do Windows. Clique em "Validar Conta Qobuz" para testar.')
             else:
                 self.qobuz_status_label.setText('Credenciais Qobuz limpas. O motor TIDAL continuará disponível como reserva.')
 
@@ -6662,19 +6703,19 @@ class MainWindow(QMainWindow):
             if hasattr(self, 'openrouter_model_edit')
             else DEFAULT_OPENROUTER_MODEL
         ) or DEFAULT_OPENROUTER_MODEL
-        self.settings.setValue('openrouterApiKey', key)
+        self._write_vault_secret('openrouter-api-key', key, 'openrouterApiKey')
         self.settings.setValue('openrouterModel', model)
         if hasattr(self, 'openrouter_status_label'):
             if key:
                 self.openrouter_status_label.setText(
-                    f'Chave OpenRouter salva localmente (mascarada) • modelo: {model}.'
+                    f'Chave OpenRouter salva no cofre seguro do Windows • modelo: {model}.'
                 )
             else:
                 self.openrouter_status_label.setText('Chave OpenRouter limpa.')
 
     def _test_openrouter_api(self):
         self._save_openrouter_settings()
-        key = str(self.settings.value('openrouterApiKey', '') or '').strip()
+        key = self._read_vault_secret('openrouter-api-key', 'openrouterApiKey')
         model = str(self.settings.value('openrouterModel', DEFAULT_OPENROUTER_MODEL) or DEFAULT_OPENROUTER_MODEL).strip()
         if not key:
             if hasattr(self, 'openrouter_status_label'):
@@ -6699,7 +6740,7 @@ class MainWindow(QMainWindow):
         self._run_bg(task, done)
 
     def explore_create_ai_playlist(self):
-        key = str(self.settings.value('openrouterApiKey', '') or '').strip()
+        key = self._read_vault_secret('openrouter-api-key', 'openrouterApiKey')
         model = str(self.settings.value('openrouterModel', DEFAULT_OPENROUTER_MODEL) or DEFAULT_OPENROUTER_MODEL).strip()
         if not key:
             QMessageBox.information(
@@ -7263,7 +7304,7 @@ class MainWindow(QMainWindow):
             args: list[str] = []
             if svc == 'TIDAL' and tidal_info.get('connected'):
                 pass  # Uses native in-process TIDAL engine
-            elif svc == 'Qobuz' and self.settings.value('qobuzAppId', '') and self.settings.value('qobuzUserToken', ''):
+            elif svc == 'Qobuz' and self.settings.value('qobuzAppId', '') and self._read_vault_secret('qobuz-user-token', 'qobuzUserToken'):
                 pass  # Uses native in-process Qobuz engine
             elif svc in ('Bandcamp', 'SoundCloud', 'YouTube Music'):
                 pass  # Uses native in-process yt-dlp engine
@@ -7329,8 +7370,8 @@ class MainWindow(QMainWindow):
                     'tidal_uid': tidal_info.get('user_id', ''),
                     'tidal_cc': tidal_info.get('country_code', 'BR'),
                     'qobuz_app_id': str(self.settings.value('qobuzAppId', '') or '').strip(),
-                    'qobuz_token': str(self.settings.value('qobuzUserToken', '') or '').strip(),
-                    'qobuz_secrets': str(self.settings.value('qobuzAppSecrets', '') or '').strip(),
+                    'qobuz_token': self._read_vault_secret('qobuz-user-token', 'qobuzUserToken'),
+                    'qobuz_secrets': self._read_vault_secret('qobuz-app-secrets', 'qobuzAppSecrets'),
                     'fallback_404': hasattr(self, 'fallback_404_chk') and self.fallback_404_chk.isChecked(),
                     'spotify_to_tidal': (spot_quality == 'tidal_flac') or (hasattr(self, 'spotify_to_tidal_chk') and self.spotify_to_tidal_chk.isChecked()),
                     'do_rg': hasattr(self, 'replaygain_chk') and self.replaygain_chk.isChecked(),
@@ -9431,33 +9472,62 @@ class MainWindow(QMainWindow):
         if hasattr(self, 'bottom_repeat_btn'):
             self.bottom_repeat_btn.setIcon(_make_player_icon('repeat', '#D4AF37' if checked else '#929292', 18))
 
-    def _play_next_track(self):
+    def _active_playing_row(self, table, kind: str) -> int:
+        """Retorna a linha REAL da faixa em reprodução (não apenas a linha selecionada visualmente)."""
+        cur_tr = getattr(self, '_current_play_track', None) or {}
+        if kind == 'library':
+            target_p = str(cur_tr.get('orig_path') or cur_tr.get('path') or '')
+            if target_p:
+                for r in range(table.rowCount()):
+                    it = table.item(r, 0)
+                    if it and str(it.data(Qt.UserRole) or '') == target_p:
+                        return r
+        else:
+            target_u = str(cur_tr.get('url') or cur_tr.get('path') or '')
+            if target_u:
+                for r in range(table.rowCount()):
+                    it = table.item(r, 0)
+                    d = (it.data(Qt.UserRole) or {}) if it else {}
+                    if isinstance(d, dict) and str(d.get('url') or d.get('path') or '') == target_u:
+                        return r
+        return max(0, table.currentRow())
+
+    def _play_next_track(self, keep_xfade: bool = False):
         import random
+        if not keep_xfade:
+            self._finish_crossfade()
         self._maybe_extend_radio()
         if self._play_source == 'explore' and hasattr(self, 'explore_table') and self.explore_table.rowCount() > 0:
             cnt = self.explore_table.rowCount()
-            cur = self.explore_table.currentRow()
-            nxt = random.randrange(cnt) if self._shuffle_mode else (cur + 1) % cnt
+            cur = self._active_playing_row(self.explore_table, 'explore')
+            if self._shuffle_mode and cnt > 1:
+                nxt = random.choice([i for i in range(cnt) if i != cur])
+            else:
+                nxt = (cur + 1) % cnt
             self._play_explore_row(nxt)
             return
         if not hasattr(self, 'lib_table') or self.lib_table.rowCount() == 0:
             return
         cnt = self.lib_table.rowCount()
-        cur = self.lib_table.currentRow()
-        nxt = random.randrange(cnt) if self._shuffle_mode else (cur + 1) % cnt
+        cur = self._active_playing_row(self.lib_table, 'library')
+        if self._shuffle_mode and cnt > 1:
+            nxt = random.choice([i for i in range(cnt) if i != cur])
+        else:
+            nxt = (cur + 1) % cnt
         self._play_library_row(nxt)
 
     def _play_prev_track(self):
+        self._finish_crossfade()
         if self._play_source == 'explore' and hasattr(self, 'explore_table') and self.explore_table.rowCount() > 0:
             cnt = self.explore_table.rowCount()
-            cur = self.explore_table.currentRow()
+            cur = self._active_playing_row(self.explore_table, 'explore')
             prv = (cur - 1) % cnt
             self._play_explore_row(prv)
             return
         if not hasattr(self, 'lib_table') or self.lib_table.rowCount() == 0:
             return
         cnt = self.lib_table.rowCount()
-        cur = self.lib_table.currentRow()
+        cur = self._active_playing_row(self.lib_table, 'library')
         prv = (cur - 1) % cnt
         self._play_library_row(prv)
 
@@ -9506,9 +9576,9 @@ class MainWindow(QMainWindow):
 
     def _crossfade_ms(self) -> int:
         try:
-            return int(float(self.settings.value('crossfadeSec', 6)) * 1000)
+            return int(float(self.settings.value('crossfadeSec', 0)) * 1000)
         except (TypeError, ValueError):
-            return 6000
+            return 0
 
     def _maybe_start_crossfade(self, pos_ms: int):
         if self._xfade is not None or not self._repeat_mode or self.shutting_down:
@@ -9531,7 +9601,7 @@ class MainWindow(QMainWindow):
         self._norm_gain = 1.0
         log_perf('AUTOMIX_START', fade_ms=fade_ms, at_ms=pos_ms, dur_ms=dur)
         self._xfade_timer.start()
-        self._play_next_track()
+        self._play_next_track(keep_xfade=True)
         self._apply_deck_volume()
 
     def _xfade_tick(self):
@@ -9575,7 +9645,7 @@ class MainWindow(QMainWindow):
         cur = self._current_play_track or {}
         p_str = str(cur.get('orig_path') or cur.get('path') or '')
         self._norm_gain = 1.0
-        if p_str and Path(p_str).is_file() and str(self.settings.value('normalize', 'true')) == 'true':
+        if p_str and Path(p_str).is_file() and str(self.settings.value('normalize', 'false')) == 'true':
             cached = self.loudness_cache.get(Path(p_str))
             if cached:
                 self._norm_gain = normalization_gain(cached.get('input_i'), cached.get('input_tp'))
@@ -9620,7 +9690,7 @@ class MainWindow(QMainWindow):
         if not p_str or not Path(p_str).is_file():
             return
         p = Path(p_str)
-        if str(self.settings.value('normalize', 'true')) == 'true' and not self.loudness_cache.get(p):
+        if str(self.settings.value('normalize', 'false')) == 'true' and not self.loudness_cache.get(p):
             self._measure_loudness_async(p)
 
     def _on_audio_tick(self):
@@ -9755,7 +9825,7 @@ class MainWindow(QMainWindow):
         xrow.addWidget(xf_lbl)
         form.addRow('Crossfade (Automix)', xrow)
         norm = ZCheckBox('Normalizar volume entre músicas (EBU R128, alvo −14 LUFS)')
-        norm.setChecked(str(self.settings.value('normalize', 'true')) == 'true')
+        norm.setChecked(str(self.settings.value('normalize', 'false')) == 'true')
         form.addRow('', norm)
         lay.addWidget(tune)
 
@@ -9805,6 +9875,13 @@ class MainWindow(QMainWindow):
             self._finish_crossfade()
             self.player.pause()
         elif self.player.source().isValid():
+            src = self.player.source()
+            if src.isLocalFile() and not Path(src.toLocalFile()).is_file():
+                self.player.stop()
+                self.player.setSource(QUrl())
+                self.player_track_lbl.setText('Arquivo removido do disco — pulando para próxima faixa...')
+                self._play_next_track()
+                return
             self.player.play()
         elif self._play_source == 'explore' and hasattr(self, 'explore_table') and self.explore_table.rowCount() > 0:
             self._play_explore_row(max(0, self.explore_table.currentRow()))
@@ -10802,16 +10879,26 @@ class MainWindow(QMainWindow):
     def _play_local_file(self, p: Path, title: str = '', artist: str = ''):
         if not p.is_file():
             return
-        tag_artist, _alb = track_artist_album(p)
+        self._finish_crossfade()
+        self._eq_req_id += 1
+        self._stream_req_id += 1
+        tag_artist, tag_album = track_artist_album(p)
         artist = artist or tag_artist
         title = title or p.stem
+        tech = inspect_audio_file(p)
+        badge = tech.short_badge() if tech and tech.healthy else p.suffix.lstrip('.').upper()
         self._play_source = 'library'
         self._current_play_track = {'title': title, 'artist': artist, 'path': str(p), 'orig_path': str(p)}
+        self._record_local_play(title, artist, tag_album or p.parent.name, str(p))
         self._lyrics_loaded_track_key = ''
+        disp = f'{artist} - {title}' if artist and artist != '—' else title
+        self.player_track_lbl.setText(f'Tocando: {disp}')
         self.bottom_title.setText(title)
         self.bottom_sub.setText(artist or p.parent.name)
+        if hasattr(self, 'bottom_quality_pill'):
+            self.bottom_quality_pill.setText(badge)
         self._last_cover_path = str(p)
-        self._update_cover_visuals(p, title=title, artist=artist, meta_line=p.suffix.lstrip('.').upper())
+        self._update_cover_visuals(p, title=title, artist=artist, meta_line=badge)
         if self.stack.currentIndex() == TAB_NOW_PLAYING and self._np_active_mode:
             self._load_np_content(self._np_active_mode)
         self.player.setSource(QUrl.fromLocalFile(str(p)))
@@ -10841,6 +10928,11 @@ class MainWindow(QMainWindow):
             key = keyring.get_password(APP_ID, 'ai_api_key') or ''
         except Exception:
             key = ''
+        if not key:
+            or_key = self._read_vault_secret('openrouter-api-key', 'openrouterApiKey')
+            if or_key:
+                or_model = str(self.settings.value('openrouterModel', DEFAULT_OPENROUTER_MODEL) or DEFAULT_OPENROUTER_MODEL).strip()
+                return 'https://openrouter.ai/api/v1', or_model, or_key
         return base, model, key
 
     def open_ai_settings(self) -> bool:
