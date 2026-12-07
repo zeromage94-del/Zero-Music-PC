@@ -69,6 +69,20 @@ from audio_engine import (
     write_poweramp_m3u8,
 )
 from playlist_api import can_submit_url
+from qobuz_engine import (
+    FORMAT_FLAC_HIRES_192,
+    FORMAT_MP3_320,
+    QobuzDownloadResult,
+    QobuzEngine,
+    TrackQuery,
+)
+from download_orchestrator import DownloadOrchestrator
+from daily_mixes import (
+    audit_local_library,
+    build_daily_mixes,
+    clean_stale_part_files,
+    inspect_audio_file,
+)
 from tidal_engine import (
     download_tidal_resource_native,
     download_ytdlp_native,
@@ -89,11 +103,13 @@ PKCE_TIDAL_AUTH_B64 = 'NkJEU1JkcEs5aHFFQlRnVTt4ZXVQbVk3bmJwWjlJSWJMQWNROTNzaGthM
 PKCE_REDIRECT_URI = 'https://tidal.com/android/login/auth'
 
 SPOTIFY_QUALITIES = {
+    'qobuz_flac': ('flac', 'disable', '👑 Qobuz FLAC Original (Hi-Res / CD • conta Qobuz)'),
+    'qobuz_mp3_320': ('mp3', '320k', '🎵 Qobuz MP3 320 kbps Nativo (sem conversão • conta Qobuz)'),
+    'tidal_flac': ('m4a', 'disable', '💎 Converter p/ TIDAL FLAC (reserva / requer Token TIDAL)'),
     'm4a_raw': ('m4a', 'disable', 'M4A / AAC Original (máxima qualidade sem recodificar)'),
     'opus_raw': ('opus', 'disable', 'Opus Original (máxima eficiência do YouTube Music)'),
-    'mp3_320': ('mp3', '320k', 'MP3 320 kbps (compatível com qualquer aparelho)'),
+    'mp3_320': ('mp3', '320k', 'MP3 320 kbps (convertido p/ compatibilidade)'),
     'mp3_watch': ('mp3', '256k', '⌚ MP3 Relógio / Universal (256 kbps • Huawei Fit 5)'),
-    'tidal_flac': ('m4a', 'disable', '💎 Converter p/ TIDAL FLAC (requer Token TIDAL)'),
 }
 
 RENAME_PRESETS = {
@@ -1200,72 +1216,72 @@ def clear_download_history(path: Path | None = None) -> None:
 
 
 QSS = '''
-QWidget { background: #000000; color: #f4f4f5; font-family: "Segoe UI"; font-size: 12px; }
-QMainWindow, QWidget#shell { background: #000000; }
-QFrame#topbar { background: #000000; border: none; }
-QFrame#bottombar { background: #060608; border-top: 1px solid #16161b; }
-QFrame#sidebar { background: #050507; border-right: 1px solid #141418; border-radius: 0px; }
-QFrame#mainstage { background: #08080a; border: none; border-radius: 12px; }
-QFrame#card { background: #121216; border: 1px solid #1e1e26; border-radius: 10px; }
-QFrame#hero { background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #0b1c22, stop:0.55 #102a34, stop:1 #080d12); border: 1px solid #18424f; border-radius: 12px; }
+QWidget { background: #07070a; color: #f4f4f6; font-family: "Segoe UI"; font-size: 12px; }
+QMainWindow, QWidget#shell { background: #07070a; }
+QFrame#topbar { background: #07070a; border: none; }
+QFrame#bottombar { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #0d0d12, stop:1 #060609); border-top: 1px solid rgba(212, 175, 55, 0.22); }
+QFrame#sidebar { background: #09090d; border-right: 1px solid rgba(255, 255, 255, 0.06); border-radius: 0px; }
+QFrame#mainstage { background: #0a0a0f; border: none; border-radius: 14px; }
+QFrame#card { background: rgba(20, 20, 27, 0.88); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 12px; }
+QFrame#hero { background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #14110a, stop:0.55 #1f190d, stop:1 #0b0b10); border: 1px solid rgba(212, 175, 55, 0.35); border-radius: 14px; }
 QFrame#hero QLabel, QFrame#hero QLineEdit { background: transparent; }
-QFrame#hero QLineEdit { background: rgba(0, 0, 0, 0.45); border: 1px solid rgba(255,255,255,0.2); border-radius: 18px; padding: 9px 14px; color: #ffffff; }
+QFrame#hero QLineEdit { background: rgba(0, 0, 0, 0.50); border: 1px solid rgba(212, 175, 55, 0.32); border-radius: 18px; padding: 9px 14px; color: #ffffff; }
 QLabel { background: transparent; }
-QLabel#headline { font-size: 22px; font-weight: 800; color: #ffffff; }
-QLabel#sub { font-size: 12px; color: #9496a1; }
-QLabel#pill { background: #0e242b; border: 1px solid #195666; border-radius: 14px; padding: 5px 12px; color: #00e5ff; font-weight: 700; }
+QLabel#headline { font-size: 22px; font-weight: 800; color: #ffffff; letter-spacing: 0.2px; }
+QLabel#sub { font-size: 12px; color: #9a9ca8; }
+QLabel#pill { background: rgba(212, 175, 55, 0.14); border: 1px solid rgba(212, 175, 55, 0.45); border-radius: 14px; padding: 5px 12px; color: #f0c75e; font-weight: 700; }
 QLabel#pillwarn { background: #261e12; border: 1px solid #6b4f1d; border-radius: 14px; padding: 5px 12px; color: #f6c96e; font-weight: 600; }
-QPushButton { border-radius: 16px; border: 1px solid #26262f; background: #16161b; color: #f4f4f5; padding: 8px 14px; font-weight: 600; }
-QPushButton:hover { background: #22222a; border-color: #3a3a48; }
-QPushButton:pressed { background: #2c2c36; }
+QPushButton { border-radius: 16px; border: 1px solid rgba(255, 255, 255, 0.10); background: #16161d; color: #f4f4f6; padding: 8px 14px; font-weight: 600; }
+QPushButton:hover { background: #22222c; border-color: rgba(212, 175, 55, 0.45); }
+QPushButton:pressed { background: #2c2c38; }
 QPushButton:disabled { color: #5c5c66; background: #101014; }
-QPushButton#primary { background: #ffffff; border: 1px solid #ffffff; color: #000000; font-weight: 800; }
-QPushButton#primary:hover { background: #00e5ff; border-color: #00e5ff; color: #000000; }
-QPushButton#chip { border-radius: 14px; border: 1px solid #24242c; background: #141419; color: #e4e4e7; padding: 6px 13px; font-size: 12px; font-weight: 600; }
-QPushButton#chip:hover { background: #22222a; border-color: #3a3a48; }
-QPushButton#chip:checked { background: #00e5ff; color: #000000; border-color: #00e5ff; }
-QPushButton#side { text-align: left; border: none; border-radius: 8px; background: transparent; padding: 10px 12px; color: #9ea0ab; font-weight: 600; font-size: 13px; }
-QPushButton#side:hover { background: #141419; color: #ffffff; }
-QPushButton#side:checked { background: #1b1b22; color: #00e5ff; font-weight: 700; }
-QPushButton#navcircle { border-radius: 16px; border: none; background: #15151a; color: #ffffff; min-width: 32px; max-width: 32px; min-height: 32px; max-height: 32px; padding: 0; font-size: 14px; font-weight: 700; }
-QPushButton#navcircle:hover { background: #25252e; }
+QPushButton#primary { background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #d4af37, stop:1 #f0c75e); border: 1px solid #f0c75e; color: #09090d; font-weight: 800; }
+QPushButton#primary:hover { background: #f6d57a; border-color: #f6d57a; color: #09090d; }
+QPushButton#chip { border-radius: 14px; border: 1px solid rgba(255, 255, 255, 0.09); background: #14141b; color: #e4e4e7; padding: 6px 13px; font-size: 12px; font-weight: 600; }
+QPushButton#chip:hover { background: #22222c; border-color: rgba(212, 175, 55, 0.45); }
+QPushButton#chip:checked { background: #d4af37; color: #09090d; border-color: #f0c75e; }
+QPushButton#side { text-align: left; border: none; border-radius: 10px; background: transparent; padding: 10px 12px; color: #9ea0ab; font-weight: 600; font-size: 13px; }
+QPushButton#side:hover { background: rgba(255, 255, 255, 0.05); color: #ffffff; }
+QPushButton#side:checked { background: rgba(212, 175, 55, 0.14); color: #f0c75e; font-weight: 700; }
+QPushButton#navcircle { border-radius: 16px; border: none; background: #15151c; color: #ffffff; min-width: 32px; max-width: 32px; min-height: 32px; max-height: 32px; padding: 0; font-size: 14px; font-weight: 700; }
+QPushButton#navcircle:hover { background: #252530; }
 QPushButton#navcircle:disabled { color: #52525b; background: #0c0c10; }
-QFrame#navpill { background: #1a1a20; border: 1px solid #26262f; border-radius: 17px; min-height: 34px; max-height: 34px; }
+QFrame#navpill { background: #17171f; border: 1px solid rgba(255, 255, 255, 0.09); border-radius: 17px; min-height: 34px; max-height: 34px; }
 QPushButton#navpill_btn { border: none; background: transparent; border-radius: 15px; min-width: 34px; max-width: 34px; min-height: 30px; max-height: 30px; padding: 0; }
-QPushButton#navpill_btn:hover { background: rgba(255,255,255,0.09); }
+QPushButton#navpill_btn:hover { background: rgba(212, 175, 55, 0.16); }
 QPushButton#navpill_btn:disabled { background: transparent; }
-QLineEdit#omnibar { background: #15151a; border: 1px solid #23232c; border-radius: 18px; padding: 8px 16px; color: #ffffff; font-size: 13px; }
-QLineEdit#omnibar:focus { border: 1px solid #00e5ff; background: #1b1b22; }
-QLabel#statvalue { color: #00e5ff; font-size: 20px; font-weight: 800; }
+QLineEdit#omnibar { background: #14141b; border: 1px solid rgba(255, 255, 255, 0.10); border-radius: 18px; padding: 8px 16px; color: #ffffff; font-size: 13px; }
+QLineEdit#omnibar:focus { border: 1px solid #d4af37; background: #1b1b24; }
+QLabel#statvalue { color: #f0c75e; font-size: 20px; font-weight: 800; }
 QLabel#statlabel { color: #9496a1; font-size: 11px; }
 QScrollArea { border:none; background:transparent; }
 QListWidget { background: transparent; border: none; outline: none; }
 QListWidget::item { border-radius: 8px; padding: 6px 8px; color: #d4d4d8; }
-QListWidget::item:hover { background: #16161c; }
-QListWidget::item:selected { background: #1b1b24; color: #00e5ff; font-weight: 700; }
-QTableWidget::item { border-bottom: 1px solid #141418; padding: 4px 6px; }
-QTableWidget::item:selected { background: #182329; color: #00e5ff; }
-QComboBox QAbstractItemView { background: #18181f; selection-background-color: #00e5ff; selection-color: #000000; }
-QLineEdit, QPlainTextEdit, QComboBox { background: #121216; border: 1px solid #24242d; border-radius: 8px; padding: 8px 10px; selection-background-color: #00e5ff; selection-color: #000000; color: #ffffff; }
+QListWidget::item:hover { background: #16161e; }
+QListWidget::item:selected { background: rgba(212, 175, 55, 0.15); color: #f0c75e; font-weight: 700; }
+QTableWidget::item { border-bottom: 1px solid #14141a; padding: 4px 6px; }
+QTableWidget::item:selected { background: rgba(212, 175, 55, 0.16); color: #f0c75e; }
+QComboBox QAbstractItemView { background: #181820; selection-background-color: #d4af37; selection-color: #09090d; }
+QLineEdit, QPlainTextEdit, QComboBox { background: #121218; border: 1px solid rgba(255, 255, 255, 0.10); border-radius: 8px; padding: 8px 10px; selection-background-color: #d4af37; selection-color: #09090d; color: #ffffff; }
 QPlainTextEdit { font-family: 'Consolas'; font-size: 11px; }
-QTableWidget { background: transparent; alternate-background-color: #0b0b0e; border: none; gridline-color: transparent; outline: none; }
-QHeaderView::section { background: transparent; padding: 8px 6px; border: none; border-bottom: 1px solid #1c1c24; font-weight: 700; color: #7e808c; font-size: 11px; text-transform: uppercase; }
-QProgressBar { background: #1f1f27; border: 0; border-radius: 3px; height: 4px; }
-QProgressBar::chunk { background: #00e5ff; border-radius: 3px; }
+QTableWidget { background: transparent; alternate-background-color: #0b0b10; border: none; gridline-color: transparent; outline: none; }
+QHeaderView::section { background: transparent; padding: 8px 6px; border: none; border-bottom: 1px solid #1c1c26; font-weight: 700; color: #8c8e9b; font-size: 11px; text-transform: uppercase; }
+QProgressBar { background: #1f1f28; border: 0; border-radius: 3px; height: 4px; }
+QProgressBar::chunk { background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #d4af37, stop:1 #f6d57a); border-radius: 3px; }
 QCheckBox { spacing: 9px; background: transparent; }
 QPushButton#player_icon { border: none; background: transparent; color: #a1a1aa; padding: 4px 6px; border-radius: 8px; }
 QPushButton#player_icon:hover { background: rgba(255,255,255,0.08); color: #ffffff; }
-QPushButton#player_icon:checked { color: #00e5ff; }
+QPushButton#player_icon:checked { color: #f0c75e; }
 QPushButton#player_play { border: none; background: transparent; color: #ffffff; padding: 2px 6px; border-radius: 14px; }
-QPushButton#player_play:hover { background: rgba(255,255,255,0.12); color: #00e5ff; }
+QPushButton#player_play:hover { background: rgba(212, 175, 55, 0.18); color: #f0c75e; }
 QSlider#tidalseek { background: transparent; min-height: 16px; }
 QSlider#tidalseek::groove:horizontal { background: rgba(255,255,255,0.22); height: 3px; border-radius: 1px; }
-QSlider#tidalseek::sub-page:horizontal { background: #ffffff; height: 3px; border-radius: 1px; }
+QSlider#tidalseek::sub-page:horizontal { background: #f0c75e; height: 3px; border-radius: 1px; }
 QSlider#tidalseek::add-page:horizontal { background: rgba(255,255,255,0.22); height: 3px; border-radius: 1px; }
 QSlider#tidalseek::handle:horizontal { background: #ffffff; width: 10px; height: 10px; margin: -4px 0; border-radius: 5px; }
 QPushButton#np_tab { border: none; background: transparent; color: rgba(255,255,255,0.72); font-size: 13px; font-weight: 700; padding: 6px 14px; border-radius: 16px; }
 QPushButton#np_tab:hover { color: #ffffff; background: rgba(255,255,255,0.10); }
-QPushButton#np_tab:checked { color: #ffffff; background: rgba(255,255,255,0.18); border: 1.5px solid rgba(255,255,255,0.78); }
+QPushButton#np_tab:checked { color: #f0c75e; background: rgba(212, 175, 55, 0.16); border: 1.5px solid rgba(212, 175, 55, 0.65); }
 '''
 
 
@@ -3009,7 +3025,141 @@ class NativeDownloadWorker(QThread):
                         emit_log(f'Erro {svc}: {exc}')
             else:
                 use_subprocess = True
-                if svc in ('Spotify', 'YouTube Music', 'Bandcamp', 'SoundCloud'):
+                spot_q = str(c.get('spot_quality') or 'm4a_raw')
+                use_qobuz_native = (
+                    spot_q in ('qobuz_flac', 'qobuz_mp3_320')
+                    and bool(c.get('qobuz_app_id'))
+                    and bool(c.get('qobuz_token'))
+                ) or (
+                    svc == 'Qobuz'
+                    and bool(c.get('qobuz_app_id'))
+                    and bool(c.get('qobuz_token'))
+                )
+                if use_qobuz_native and svc in ('Spotify', 'YouTube Music', 'Bandcamp', 'SoundCloud', 'Qobuz'):
+                    try:
+                        preloaded_tracks = list(c.get('batch_tracks') or [])
+                        if preloaded_tracks:
+                            result_title = c.get('batch_title') or result_title
+                            tracks = preloaded_tracks
+                        else:
+                            prev = fetch_playlist_preview(url, spotdl_bin=c.get('program') or executable('spotdl'), ytdlp_bin=executable('yt-dlp'))
+                            result_title = prev.get('title') or result_title
+                            tracks = prev.get('tracks') or []
+                        if tracks:
+                            use_subprocess = False
+                            q_eng = QobuzEngine(
+                                app_id=str(c.get('qobuz_app_id') or ''),
+                                user_auth_token=str(c.get('qobuz_token') or ''),
+                                app_secrets=[s.strip() for s in str(c.get('qobuz_secrets') or '').split(',') if s.strip()],
+                                cache_path=app_data() / 'qobuz_match_cache.json',
+                            )
+                            tidal_tok = str(c.get('tidal_token') or '')
+                            tidal_cc = str(c.get('tidal_cc') or 'BR')
+
+                            def _tidal_reserve_fallback(query_obj: TrackQuery, out_dir: Path, c_ev) -> QobuzDownloadResult:
+                                if not tidal_tok or (c_ev and c_ev.is_set()):
+                                    return QobuzDownloadResult(ok=False, error='TIDAL indisponível ou cancelado')
+                                stub = [{
+                                    'title': query_obj.title,
+                                    'artist': query_obj.artist,
+                                    'album': query_obj.album,
+                                    'duration_s': query_obj.duration_sec,
+                                }]
+                                matched, mcnt = match_tracks_to_tidal_flac(stub, tidal_tok, tidal_cc, cancel_event=c_ev)
+                                if not mcnt or not matched:
+                                    return QobuzDownloadResult(ok=False, error='Faixa não localizada no TIDAL')
+                                t_url = str(matched[0].get('url') or '')
+                                if not t_url.startswith('https://tidal.com/'):
+                                    return QobuzDownloadResult(ok=False, error='URL TIDAL inválida')
+                                sub = download_tidal_resource_native(
+                                    url=t_url,
+                                    token=tidal_tok,
+                                    user_id=c.get('tidal_uid', ''),
+                                    country_code=tidal_cc,
+                                    out_dir=out_dir,
+                                    quality=eff_tidal_q,
+                                    covers=c.get('covers', True),
+                                    threads=1,
+                                    rename_preset=c.get('preset', 'flat_artist'),
+                                    ffmpeg_bin=ffmpeg_bin,
+                                    fallback_404=False,
+                                    spot_quality=fallback_q,
+                                    pause_event=pause_ev,
+                                    cancel_event=c_ev,
+                                    on_progress=None,
+                                    on_log=emit_log,
+                                    secondary_token=c.get('tidal_hires_token', ''),
+                                )
+                                files_out = sub.get('files') or []
+                                if files_out:
+                                    fp = Path(files_out[0])
+                                    return QobuzDownloadResult(
+                                        ok=True,
+                                        path=fp,
+                                        codec=fp.suffix.lstrip('.').lower() or 'flac',
+                                        size_bytes=fp.stat().st_size if fp.is_file() else 0,
+                                    )
+                                return QobuzDownloadResult(ok=False, error='Falha ao baixar via TIDAL reserva')
+
+                            orch = DownloadOrchestrator(
+                                qobuz=q_eng,
+                                tidal_fallback=_tidal_reserve_fallback if tidal_tok else None,
+                                max_workers=min(4, max(1, int(c.get('threads', DEFAULT_THREADS)))),
+                            )
+                            q_queries = [
+                                TrackQuery(
+                                    title=str(t.get('title') or ''),
+                                    artist=str(t.get('artist') or ''),
+                                    album=str(t.get('album') or ''),
+                                    duration_sec=int(t.get('duration_s') or 0),
+                                    isrc=str(t.get('isrc') or ''),
+                                )
+                                for t in tracks
+                            ]
+                            pref_fmt = (
+                                FORMAT_MP3_320
+                                if spot_q == 'qobuz_mp3_320'
+                                else FORMAT_FLAC_HIRES_192
+                            )
+
+                            def _on_orch_snap(snap):
+                                if cancel_ev.is_set():
+                                    orch.cancel()
+                                if pause_ev.is_set():
+                                    orch.pause()
+                                else:
+                                    orch.resume()
+                                pct = int(round(snap.progress_pct))
+                                spd_mb = snap.speed_bytes_per_sec / (1024 * 1024)
+                                st = f'Qobuz/TIDAL {snap.completed + snap.skipped_existing}/{snap.total} • {spd_mb:.1f} MB/s'
+                                if snap.eta_sec and snap.eta_sec > 0:
+                                    st += f' • ETA {int(snap.eta_sec)}s'
+                                emit_prog(pct, st)
+
+                            emit_log(f'👑 Motor Qobuz iniciado ({len(q_queries)} faixas, TIDAL como reserva)...')
+                            snap_final = orch.download_playlist(
+                                result_title or 'Playlist',
+                                q_queries,
+                                staging_dir,
+                                format_id=pref_fmt,
+                                on_snapshot=_on_orch_snap,
+                            )
+                            recent = [Path(r.path) for r in snap_final.results if r.path and r.status in ('Concluído', 'Já baixado')]
+                            failed_items = [
+                                f'{r.artist} - {r.title} ({r.error})'
+                                for r in snap_final.results
+                                if r.status == 'Falhou'
+                            ]
+                            if cancel_ev.is_set():
+                                exit_code = 130
+                            elif failed_items and not recent:
+                                exit_code = 1
+                    except Exception as exc:
+                        emit_log(f'Erro no motor Qobuz: {exc}')
+                        exit_code = 1
+                        use_subprocess = False
+
+                if use_subprocess and svc in ('Spotify', 'YouTube Music', 'Bandcamp', 'SoundCloud'):
                     try:
                         tracks: list[dict] = []
                         preloaded_tracks = list(c.get('batch_tracks') or [])
@@ -4182,6 +4332,10 @@ class MainWindow(QMainWindow):
         b_spec = QPushButton('🔬 FLAC Falso')
         b_spec.setObjectName('chip')
         b_spec.clicked.connect(self.run_spectral_audit)
+        b_audit = QPushButton('🧹 Auditar Integridade')
+        b_audit.setObjectName('chip')
+        b_audit.setToolTip('Verifica arquivos corrompidos, duplicatas e .part antigos sem apagar músicas válidas')
+        b_audit.clicked.connect(self.run_offline_library_audit)
         b_comp = QPushButton('📱 Opus 160k')
         b_comp.setObjectName('chip')
         b_comp.clicked.connect(self.export_compact_for_phone)
@@ -4204,7 +4358,7 @@ class MainWindow(QMainWindow):
         for eq_k, (eq_lbl, _af) in EQ_PRESETS.items():
             self.lib_eq_combo.addItem(f'🎛 EQ: {eq_lbl}', eq_k)
         self.lib_eq_combo.currentIndexChanged.connect(lambda _i: self._set_eq_preset(str(self.lib_eq_combo.currentData() or 'flat')))
-        for btn in (b_spec, b_comp, b_watch, b_send, b_m3u8, b_open):
+        for btn in (b_spec, b_audit, b_comp, b_watch, b_send, b_m3u8, b_open):
             act_bar.addWidget(btn)
         act_bar.addWidget(self.lib_eq_combo)
         act_bar.addStretch()
@@ -4340,17 +4494,47 @@ class MainWindow(QMainWindow):
         box.addWidget(save)
 
         acc = self._card(layout)
-        acc.addWidget(QLabel('<b>Conta TIDAL & Ferramentas</b>'))
-        login = QPushButton('Configurar Token / Login TIDAL (FLAC)')
+        acc.addWidget(QLabel('<b>Motor Principal: Conta Qobuz (FLAC Hi-Res & MP3 320 kbps)</b>'))
+        q_form = QFormLayout()
+        self.qobuz_app_id_edit = QLineEdit(str(self.settings.value('qobuzAppId', '') or ''))
+        self.qobuz_app_id_edit.setPlaceholderText('App ID Qobuz')
+        self.qobuz_token_edit = QLineEdit(str(self.settings.value('qobuzUserToken', '') or ''))
+        self.qobuz_token_edit.setEchoMode(QLineEdit.Password)
+        self.qobuz_token_edit.setPlaceholderText('User Auth Token (mascarado)')
+        self.qobuz_secrets_edit = QLineEdit(str(self.settings.value('qobuzAppSecrets', '') or ''))
+        self.qobuz_secrets_edit.setEchoMode(QLineEdit.Password)
+        self.qobuz_secrets_edit.setPlaceholderText('App Secret(s) separados por vírgula (mascarado)')
+        q_form.addRow('App ID:', self.qobuz_app_id_edit)
+        q_form.addRow('Token Qobuz:', self.qobuz_token_edit)
+        q_form.addRow('App Secret(s):', self.qobuz_secrets_edit)
+        acc.addLayout(q_form)
+        q_btns = QHBoxLayout()
+        b_q_save = QPushButton('Salvar Qobuz')
+        b_q_save.setObjectName('primary')
+        b_q_save.clicked.connect(self._save_qobuz_settings)
+        b_q_val = QPushButton('Validar Conta Qobuz')
+        b_q_val.clicked.connect(self._validate_qobuz_account)
+        q_btns.addWidget(b_q_save)
+        q_btns.addWidget(b_q_val)
+        q_btns.addStretch()
+        acc.addLayout(q_btns)
+        self.qobuz_status_label = QLabel('Configure sua conta Qobuz para baixar FLAC original ou MP3 320 kbps.')
+        self.qobuz_status_label.setWordWrap(True)
+        self.qobuz_status_label.setObjectName('sub')
+        acc.addWidget(self.qobuz_status_label)
+
+        acc_t = self._card(layout)
+        acc_t.addWidget(QLabel('<b>Motor Reserva: Conta TIDAL & Ferramentas</b>'))
+        login = QPushButton('Configurar Token / Login TIDAL (FLAC Reserva)')
         login.clicked.connect(self.tidal_login)
-        acc.addWidget(login)
+        acc_t.addWidget(login)
         test = QPushButton('Verificar ferramentas instaladas')
         test.clicked.connect(lambda: (clear_executable_cache(), self._refresh_deps(force_token_refresh=True)))
-        acc.addWidget(test)
+        acc_t.addWidget(test)
         self.deps_label = QLabel('Verificando ferramentas...')
         self.deps_label.setWordWrap(True)
         self.deps_label.setObjectName('sub')
-        acc.addWidget(self.deps_label)
+        acc_t.addWidget(self.deps_label)
 
         layout.addStretch()
         scroll.setWidget(page)
@@ -4384,6 +4568,11 @@ class MainWindow(QMainWindow):
         b_home.setObjectName('chip')
         b_home.clicked.connect(self.explore_load_home)
         chips_row.addWidget(b_home)
+        b_dmix = QPushButton('👑 Daily Mixes')
+        b_dmix.setObjectName('chip')
+        b_dmix.setToolTip('Daily Mixes inteligentes gerados a partir do seu histórico real e biblioteca local')
+        b_dmix.clicked.connect(self.explore_load_daily_mixes)
+        chips_row.addWidget(b_dmix)
         curation_cats = [
             ('🎹 Eletrônica', 'eletronica', 'Eletrônica Global'),
             ('🎸 Rock && Indie', 'rock_indie', 'Rock & Indie'),
@@ -4744,6 +4933,205 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, APP, 'Configurações salvas.')
         except Exception as exc:
             QMessageBox.warning(self, APP, str(exc))
+
+    def _build_qobuz_engine(self) -> QobuzEngine | None:
+        app_id = str(self.settings.value('qobuzAppId', '') or '').strip()
+        token = str(self.settings.value('qobuzUserToken', '') or '').strip()
+        raw_secrets = str(self.settings.value('qobuzAppSecrets', '') or '').strip()
+        if not app_id or not token:
+            return None
+        secrets_list = [s.strip() for s in raw_secrets.split(',') if s.strip()]
+        return QobuzEngine(
+            app_id=app_id,
+            user_auth_token=token,
+            app_secrets=secrets_list,
+            cache_path=app_data() / 'qobuz_match_cache.json',
+        )
+
+    def _save_qobuz_settings(self):
+        app_id = self.qobuz_app_id_edit.text().strip() if hasattr(self, 'qobuz_app_id_edit') else ''
+        token = self.qobuz_token_edit.text().strip() if hasattr(self, 'qobuz_token_edit') else ''
+        secrets_raw = self.qobuz_secrets_edit.text().strip() if hasattr(self, 'qobuz_secrets_edit') else ''
+        self.settings.setValue('qobuzAppId', app_id)
+        self.settings.setValue('qobuzUserToken', token)
+        self.settings.setValue('qobuzAppSecrets', secrets_raw)
+        if hasattr(self, 'qobuz_status_label'):
+            if app_id and token:
+                self.qobuz_status_label.setText('Credenciais Qobuz salvas localmente (mascaradas). Clique em "Validar Conta Qobuz" para testar.')
+            else:
+                self.qobuz_status_label.setText('Credenciais Qobuz limpas. O motor TIDAL continuará disponível como reserva.')
+
+    def _validate_qobuz_account(self):
+        self._save_qobuz_settings()
+        eng = self._build_qobuz_engine()
+        if eng is None:
+            if hasattr(self, 'qobuz_status_label'):
+                self.qobuz_status_label.setText('Informe App ID e Token Qobuz antes de validar.')
+            return
+        if hasattr(self, 'qobuz_status_label'):
+            self.qobuz_status_label.setText('Validando conta Qobuz...')
+
+        def task():
+            return eng.validate_account()
+
+        def done(info, err):
+            if err:
+                if hasattr(self, 'qobuz_status_label'):
+                    self.qobuz_status_label.setText(f'Falha ao validar conta Qobuz: {err}')
+                return
+            if info is not None:
+                qual_txt = (
+                    'FLAC Hi-Res' if info.hires_eligible
+                    else ('FLAC Lossless' if info.lossless_eligible else 'MP3 320 kbps')
+                )
+                label = f'{info.display_name} ({info.plan})' if info.plan else info.display_name
+                if hasattr(self, 'qobuz_status_label'):
+                    self.qobuz_status_label.setText(f'✅ Qobuz conectado: {label} • {qual_txt}')
+            else:
+                if hasattr(self, 'qobuz_status_label'):
+                    self.qobuz_status_label.setText('⚠ Conta Qobuz inválida ou credenciais expiradas.')
+
+        self._run_bg(task, done)
+
+    def run_offline_library_audit(self):
+        root = self.choose_base()
+        if hasattr(self, 'lib_status'):
+            self.lib_status.setText(f'Auditando integridade da biblioteca em {root}...')
+
+        def task():
+            return audit_local_library(root)
+
+        def done(report, err):
+            if err or report is None:
+                QMessageBox.warning(self, APP, f'Erro ao auditar biblioteca: {err}')
+                return
+            summary = (
+                f'Pasta auditada: {root}\n\n'
+                f'• Total de arquivos analisados: {report.total_files}\n'
+                f'• Arquivos saudáveis: {report.healthy_files}\n'
+                f'• Arquivos corrompidos ou vazios: {len(report.broken_files)}\n'
+                f'• Grupos de duplicatas detectados: {len(report.duplicate_groups)}\n'
+                f'• Arquivos temporários (.part) antigos: {len(report.stale_part_files)}'
+            )
+            if report.broken_files:
+                sample = '\n'.join(f'  - {p.name} ({reason})' for p, reason in report.broken_files[:6])
+                summary += f'\n\nExemplos com problema:\n{sample}'
+            if hasattr(self, 'lib_status'):
+                self.lib_status.setText(
+                    f'Auditoria concluída: {report.total_files} arquivos • {len(report.broken_files)} problema(s) • {len(report.duplicate_groups)} duplicata(s)'
+                )
+            if report.stale_part_files:
+                resp = QMessageBox.question(
+                    self,
+                    f'{APP} — Auditoria Offline',
+                    summary + '\n\nDeseja remover os arquivos temporários (.part) antigos agora?',
+                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.Yes,
+                )
+                if resp == QMessageBox.Yes:
+                    removed = clean_stale_part_files(root)
+                    QMessageBox.information(self, APP, f'{removed} arquivo(s) .part antigo(s) removido(s).')
+                    self.scan_library()
+            else:
+                QMessageBox.information(self, f'{APP} — Auditoria Offline', summary)
+
+        self._run_bg(task, done)
+
+    def _play_history_path(self) -> Path:
+        return app_data() / 'play_history.json'
+
+    def _load_play_history(self) -> list[dict]:
+        p = self._play_history_path()
+        try:
+            if p.is_file():
+                data = json.loads(p.read_text(encoding='utf-8'))
+                if isinstance(data, list):
+                    return data
+        except Exception:
+            pass
+        return []
+
+    def _record_local_play(self, title: str, artist: str, album: str, path_str: str):
+        try:
+            hist = self._load_play_history()
+            hist.append({
+                'title': title,
+                'artist': artist,
+                'album': album,
+                'path': path_str,
+                'played_at': time.time(),
+            })
+            hist = hist[-500:]
+            p = self._play_history_path()
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps(hist, ensure_ascii=False), encoding='utf-8')
+        except Exception:
+            pass
+
+    def explore_load_daily_mixes(self):
+        root = self.choose_base()
+        self.explore_hero_badge.setText('DAILY MIXES • PERSONALIZADO')
+        self.explore_hero_title.setText('Seus Daily Mixes & Descobertas')
+        self.explore_status_lbl.setText('Analisando seu histórico de reprodução e biblioteca local...')
+
+        def task():
+            lib_items: list[dict] = []
+            exts = {'.flac', '.mp3', '.m4a', '.ogg', '.opus', '.wav', '.aac'}
+            if root.exists():
+                for fp in root.rglob('*'):
+                    if not fp.is_file() or fp.suffix.lower() not in exts:
+                        continue
+                    stem = fp.stem
+                    if ' - ' in stem:
+                        art, tit = stem.split(' - ', 1)
+                    else:
+                        art, tit = fp.parent.name, stem
+                    lib_items.append({
+                        'title': tit.strip(),
+                        'artist': art.strip(),
+                        'album': fp.parent.name,
+                        'path': str(fp),
+                        'url': str(fp),
+                        'quality': fp.suffix.lstrip('.').upper(),
+                    })
+                    if len(lib_items) >= 1500:
+                        break
+            hist = self._load_play_history()
+            mixes = build_daily_mixes(lib_items, play_history=hist, max_mixes=6)
+            return mixes, len(lib_items), len(hist)
+
+        def done(res, err):
+            if err or not res:
+                self.explore_status_lbl.setText(f'Erro ao gerar Daily Mixes: {err}')
+                return
+            mixes, lib_cnt, hist_cnt = res
+            if not mixes:
+                self.explore_status_lbl.setText(
+                    'Nenhuma faixa local encontrada para montar Daily Mixes. Baixe algumas faixas ou aponte sua pasta da biblioteca.'
+                )
+                return
+            cards = []
+            for m in mixes:
+                badge_txt = 'DAILY MIX • PERSONALIZADO' if m.personalized else 'SUGESTÃO INICIAL'
+                cards.append({
+                    'title': m.title,
+                    'subtitle': m.subtitle,
+                    'badge': badge_txt,
+                    'local_mix': True,
+                    'url': f'local-mix://{m.mix_id}',
+                    'tracks': m.tracks,
+                    'cover_url': '',
+                })
+            self._populate_explore_mixes(cards)
+            first = mixes[0]
+            first_badge = 'DAILY MIX • PERSONALIZADO' if first.personalized else 'SUGESTÃO INICIAL'
+            self._populate_explore_table(first.tracks, hero_title=first.title, hero_badge=first_badge)
+            mode_txt = 'baseado no seu histórico real' if hist_cnt > 0 else 'Sugestões Iniciais da sua biblioteca'
+            self.explore_status_lbl.setText(
+                f'👑 {len(mixes)} mixes gerados ({mode_txt} • {lib_cnt} faixas analisadas) — clique em um card acima!'
+            )
+
+        self._run_bg(task, done)
 
     def _refresh_live_dots(self):
         active_dl = bool(getattr(self, 'active_jobs', None)) and not self.pause_event.is_set()
@@ -5246,6 +5634,8 @@ class MainWindow(QMainWindow):
             args: list[str] = []
             if svc == 'TIDAL' and tidal_info.get('connected'):
                 pass  # Uses native in-process TIDAL engine
+            elif svc == 'Qobuz' and self.settings.value('qobuzAppId', '') and self.settings.value('qobuzUserToken', ''):
+                pass  # Uses native in-process Qobuz engine
             elif svc in ('Bandcamp', 'SoundCloud', 'YouTube Music'):
                 pass  # Uses native in-process yt-dlp engine
             else:
@@ -5309,6 +5699,9 @@ class MainWindow(QMainWindow):
                     'tidal_hires_token': tidal_info.get('hires_token', ''),
                     'tidal_uid': tidal_info.get('user_id', ''),
                     'tidal_cc': tidal_info.get('country_code', 'BR'),
+                    'qobuz_app_id': str(self.settings.value('qobuzAppId', '') or '').strip(),
+                    'qobuz_token': str(self.settings.value('qobuzUserToken', '') or '').strip(),
+                    'qobuz_secrets': str(self.settings.value('qobuzAppSecrets', '') or '').strip(),
                     'fallback_404': hasattr(self, 'fallback_404_chk') and self.fallback_404_chk.isChecked(),
                     'spotify_to_tidal': (spot_quality == 'tidal_flac') or (hasattr(self, 'spotify_to_tidal_chk') and self.spotify_to_tidal_chk.isChecked()),
                     'do_rg': hasattr(self, 'replaygain_chk') and self.replaygain_chk.isChecked(),
@@ -6062,7 +6455,21 @@ class MainWindow(QMainWindow):
         self._run_bg(task, done)
 
     def _open_playlist_payload(self, pl: dict, auto_play: bool = False):
-        if not pl or not pl.get('url'):
+        if not pl:
+            return
+        if pl.get('local_mix'):
+            self._switch(TAB_EXPLORE)
+            tracks = list(pl.get('tracks') or [])
+            badge = str(pl.get('badge') or 'DAILY MIX')
+            title = str(pl.get('title') or 'Daily Mix')
+            self._populate_explore_table(tracks, hero_title=title, hero_badge=badge)
+            self.explore_status_lbl.setText(
+                f'👑 {len(tracks)} faixa(s) em "{title}" • {pl.get("subtitle") or "Duplo clique para tocar localmente"}'
+            )
+            if auto_play and tracks:
+                self._play_explore_row(0)
+            return
+        if not pl.get('url'):
             return
         self._switch(TAB_EXPLORE)
         if hasattr(self, 'explore_mixes_list') and not auto_play:
@@ -6306,6 +6713,27 @@ class MainWindow(QMainWindow):
         self.explore_table.selectRow(r)
         it = self.explore_table.item(r, 0)
         tr = (it.data(Qt.UserRole) or {}) if it else {}
+        local_p = str(tr.get('path') or '')
+        if local_p and Path(local_p).is_file():
+            p = Path(local_p)
+            title_only = str(tr.get('title') or p.stem)
+            artist_only = str(tr.get('artist') or '')
+            info_t = inspect_audio_file(p)
+            q_txt = info_t.short_badge() if info_t and info_t.healthy else p.suffix.lstrip('.').upper()
+            self._play_source = 'explore'
+            self._current_play_track = {'title': title_only, 'artist': artist_only, 'path': str(p), 'orig_path': str(p)}
+            self._record_local_play(title_only, artist_only, str(tr.get('album') or p.parent.name), str(p))
+            self.player.setSource(QUrl.fromLocalFile(str(p)))
+            self.player.play()
+            disp = f'{artist_only} - {title_only}'.strip(' -')
+            self.player_track_lbl.setText(f'Local: {disp}')
+            self.bottom_title.setText(title_only)
+            self.bottom_sub.setText(artist_only or p.parent.name)
+            if hasattr(self, 'bottom_quality_pill'):
+                self.bottom_quality_pill.setText(q_txt)
+            self.explore_status_lbl.setText(f'▶ Tocando localmente (Daily Mix): {disp} ({q_txt})')
+            self._update_cover_visuals(p, title=title_only, artist=artist_only, meta_line=q_txt)
+            return
         u = str(tr.get('url') or '')
         tid = u.rstrip('/').split('/')[-1].split('?')[0]
         if not tid.isdigit():
@@ -6706,8 +7134,14 @@ class MainWindow(QMainWindow):
         artist = self.lib_table.item(r, 1).text() if self.lib_table.item(r, 1) else ''
         fmt = self.lib_table.item(r, 2).text() if self.lib_table.item(r, 2) else ''
         qual = self.lib_table.item(r, 3).text() if self.lib_table.item(r, 3) else ''
+        tech_info = inspect_audio_file(p)
+        if tech_info and tech_info.healthy:
+            real_badge = tech_info.short_badge()
+        else:
+            real_badge = f'{fmt} {qual}'.strip()
         self._play_source = 'library'
         self._current_play_track = {'title': it.text(), 'artist': artist, 'path': str(p), 'orig_path': str(p)}
+        self._record_local_play(it.text(), artist, p.parent.name, str(p))
         self._lyrics_loaded_track_key = ''
         self._eq_req_id += 1
         req_id = self._eq_req_id
@@ -6719,9 +7153,9 @@ class MainWindow(QMainWindow):
         self.bottom_sub.setText(artist if artist and artist != '—' else p.parent.name)
         eq_tag = f' • EQ {EQ_PRESETS[preset_k][0]}' if preset_k != 'flat' else ''
         if hasattr(self, 'bottom_quality_pill'):
-            self.bottom_quality_pill.setText(f'{fmt} {qual}{eq_tag}'.strip())
+            self.bottom_quality_pill.setText(f'{real_badge}{eq_tag}'.strip())
         self._last_cover_path = str(p)
-        self._update_cover_visuals(p, title=it.text(), artist=artist, meta_line=f'{fmt} • {qual}{eq_tag}')
+        self._update_cover_visuals(p, title=it.text(), artist=artist, meta_line=f'{real_badge}{eq_tag}')
 
         if open_fullscreen:
             self._open_now_playing_mode('lyrics')
