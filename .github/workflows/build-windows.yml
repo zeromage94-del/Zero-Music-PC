@@ -56,6 +56,19 @@ jobs:
             git -c user.name=zero-music-ci -c user.email=ci@users.noreply.github.com commit -qm "capturas ${{ github.sha }}"
             git push -q "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}" shots:refs/heads/ui-screenshots/run-${{ github.run_id }}
           fi
+      - name: Resolver versao do pacote
+        run: |
+          $tag = "${{ inputs.release_tag }}"
+          if (-not $tag -and "${{ github.ref }}".StartsWith("refs/tags/v")) {
+            $tag = "${{ github.ref_name }}"
+          }
+          if ($tag) {
+            $ver = $tag.TrimStart('v', 'V')
+          } else {
+            $ver = (python -c "import version; print(version.APP_VERSION)").Trim()
+          }
+          "ZM_RELEASE_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Versao de empacotamento: v$ver"
       - name: Compilar ZeroMusic.exe + Setup + Portatil
         run: |
           if ("${{ env.FAST_BUILD }}" -eq "true") {
@@ -65,7 +78,7 @@ jobs:
           }
       - uses: actions/upload-artifact@v4
         with:
-          name: ZeroMusic-v1.5.2-Windows-x64
+          name: ZeroMusic-v${{ env.ZM_RELEASE_VERSION }}-Windows-x64
           path: release/ZeroMusic_*
       - name: Publicar Release (tag v* ou execução manual com release_tag)
         if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
@@ -77,12 +90,18 @@ jobs:
           name: Zero Music ${{ inputs.release_tag || github.ref_name }} (Windows x64)
           files: release/ZeroMusic_*
           body: |
-            **Zero Music para Windows x64**
+            **Zero Music para Windows x64 — v${{ env.ZM_RELEASE_VERSION }}**
 
-            - `ZeroMusic_Setup_v1.5.2_Windows_x64.exe`: instalador (não exige administrador)
-            - `ZeroMusic_Portatil_v1.5.2_Windows_x64.zip`: versão portátil, é só extrair e abrir `ZeroMusic.exe`
+            - `ZeroMusic_Setup_v${{ env.ZM_RELEASE_VERSION }}_Windows_x64.exe`: instalador (não exige administrador)
+            - `ZeroMusic_Portatil_v${{ env.ZM_RELEASE_VERSION }}_Windows_x64.zip`: versão portátil, é só extrair e abrir `ZeroMusic.exe`
 
-            Novidades da v1.5.2:
+            Novidades da v1.8.0:
+            - Versionamento dinâmico unificado nos artefatos (Setup e Portátil agora refletem automaticamente a versão real da release).
+            - Verificador de atualizações integrado ao GitHub Releases direto pelo Zero Music PC.
+            - Persistência da fila de downloads e das falhas em disco (sobrevive ao fechar/reabrir o app).
+            - Sincronização direta via Wi-Fi local (LAN) com o Zero Player Android no formato aberto `ZeroMusicSync` v1.
+            - Auditoria e auto-reparo de biblioteca com 1 clique (remove `.part` órfãos e permite rebaixar faixas 0-byte/corrompidas).
+            - Pré-carregamento em segundo plano da letra da próxima faixa da fila para transição instantânea.
             - Nova interface em Qt Quick em todas as telas (Tocando agora, barras, Início, Rádio, Explorar, Biblioteca, Downloads, Histórico e Configurações): preto, grafite e dourado, vidro discreto, fundo pelas cores da capa e animações que acompanham a taxa do monitor. Nenhuma função foi removida.
             - A interface clássica continua disponível: Configurações › "Nova interface" (ou variável ZM_CLASSIC_UI=1).
             - Antes do release, a leitura de uma playlist real do Spotify foi testada (313 faixas, todas com título e artista). O download pelo YouTube não pôde ser conferido no servidor de build, porque o YouTube bloqueia esse tipo de servidor. O motor de download não mudou nesta versão.

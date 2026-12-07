@@ -105,6 +105,11 @@ from library_sync import (
     merge_favorites_non_destructive,
     parse_portable_library,
 )
+from version import APP_VERSION
+from app_updater import check_for_update
+from download_queue_store import clear_download_state, load_download_state, save_download_state
+from lan_sync import LanSyncServer
+from library_repair import extract_retry_tracks, remove_orphan_parts, scan_library_for_repair
 from tidal_engine import (
     download_tidal_resource_native,
     download_ytdlp_native,
@@ -6015,10 +6020,18 @@ class MainWindow(QMainWindow):
         b_sync_imp = ZButton('Importar Favoritos (PC ↔ Android)…')
         b_sync_imp.setToolTip('Mescla favoritos vindos do Zero Player Android ou de outro PC sem apagar os atuais')
         b_sync_imp.clicked.connect(self.import_portable_favorites)
+        b_lan_sync = ZButton('Sincronizar via Wi-Fi (Android)…')
+        b_lan_sync.setToolTip('Abre servidor local na rede Wi-Fi com código de 6 dígitos para sincronizar direto com o Zero Player Android')
+        b_lan_sync.clicked.connect(self.open_lan_sync_dialog)
+        b_upd = ZButton(f'Verificar atualizações (v{APP_VERSION})')
+        b_upd.setToolTip('Consulta o GitHub Releases para verificar se há nova versão do Zero Music PC')
+        b_upd.clicked.connect(self.check_app_updates_manual)
         brow.addWidget(b_exp)
         brow.addWidget(b_imp)
         brow.addWidget(b_sync_exp)
         brow.addWidget(b_sync_imp)
+        brow.addWidget(b_lan_sync)
+        brow.addWidget(b_upd)
         bk.addLayout(brow)
 
         layout.addStretch()
@@ -6616,6 +6629,18 @@ class MainWindow(QMainWindow):
                     removed = clean_stale_part_files(root)
                     QMessageBox.information(self, APP, f'{removed} arquivo(s) .part antigo(s) removido(s).')
                     self.scan_library()
+            if report.broken_files:
+                retry_tracks = extract_retry_tracks([p for p, _ in report.broken_files])
+                if retry_tracks:
+                    resp_fix = QMessageBox.question(
+                        self,
+                        f'{APP} — Auto-Reparo da Biblioteca',
+                        summary + f'\n\nDeseja enfileirar {len(retry_tracks)} faixa(s) corrompida(s)/vazia(s) para rebaixar agora com 1 clique?',
+                        QMessageBox.Yes | QMessageBox.No,
+                        QMessageBox.Yes,
+                    )
+                    if resp_fix == QMessageBox.Yes:
+                        self._enqueue_track_batch('Auto-Reparo da Biblioteca', retry_tracks, svc='Qobuz')
             else:
                 QMessageBox.information(self, f'{APP} — Auditoria Offline', summary)
 
@@ -7561,15 +7586,17 @@ class MainWindow(QMainWindow):
                 (x if isinstance(x, dict) else {'title': str(x), 'artist': '', 'url': ''})
                 for x in failed_items
             ]
-            self._last_failed_retry_meta = {'svc': svc, 'title': title, 'target_dir': target_dir}
+            self._last_failed_retry_meta = {'svc': svc, 'title': title, 'target_dir': str(target_dir)}
             if hasattr(self, 'retry_failed_btn'):
                 self.retry_failed_btn.setEnabled(True)
                 self.retry_failed_btn.setText(f'🔁 Repetir Falhas ({len(self._last_failed_retry_items)})')
+            self._save_pending_downloads()
         elif not failed_items and not cancelled and recent:
             self._last_failed_retry_items = []
             if hasattr(self, 'retry_failed_btn'):
                 self.retry_failed_btn.setEnabled(False)
                 self.retry_failed_btn.setText('🔁 Repetir Falhas')
+            self._save_pending_downloads()
 
         display_hist = title if title != url else (audits[0][0] if audits else Path(target_dir).name)
         append_download_history({
@@ -11010,6 +11037,41 @@ class MainWindow(QMainWindow):
             self._load_np_content(self._np_active_mode)
         self.player.setSource(QUrl.fromLocalFile(str(p)))
         self.player.play()
+        self._prefetch_next_track_lyrics()
+
+    def _prefetch_next_track_lyrics(self):
+        """Pré-carrega silenciosamente a letra da próxima faixa no cache local para troca instantânea."""
+        if QApplication.platformName() == 'offscreen' or getattr(self, 'shutting_down', False):
+            return
+        try:
+            rows = getattr(self, 'scan_rows', None) or []
+            cur_path = str((getattr(self, '_current_play_track', None) or {}).get('path') or '')
+            if not cur_path or len(rows) < 2:
+                return
+            next_row = None
+            for idx, r in enumerate(rows):
+                if len(r) >= 7 and str(r[6]) == cur_path:
+                    next_row = rows[(idx + 1) % len(rows)]
+                    break
+            if not next_row or len(next_row) < 7:
+                return
+            nxt_title, nxt_artist = str(next_row[0] or '').strip(), str(next_row[1] or '').strip()
+            if not nxt_title:
+                return
+            key = f'{nxt_artist.casefold()}|{nxt_title.casefold()}'
+            if getattr(self, '_last_prefetched_lyr_key', '') == key or self.lyrics_cache.get(key):
+                return
+            self._last_prefetched_lyr_key = key
+
+            def task_prefetch():
+                txt = fetch_lyrics_online(nxt_title, nxt_artist)
+                if txt:
+                    self.lyrics_cache.put(key, txt, 'online')
+                return txt
+
+            self._run_bg(task_prefetch, lambda _txt, _err: None)
+        except Exception:
+            pass
 
     def _prepare_lyrics_extras(self, key: str):
         view = self.np_lyrics_view
@@ -11478,6 +11540,8 @@ class MainWindow(QMainWindow):
             self._lib_index_started = True
             QTimer.singleShot(1500, self.refresh_library_index)
             QTimer.singleShot(900, self._restore_pending_downloads)
+            if QApplication.platformName() != 'offscreen':
+                QTimer.singleShot(4500, self._check_app_updates_silent)
         if hasattr(self, '_media_filter') and QApplication.platformName() != 'offscreen':
             self._media_filter.register(int(self.winId()))
 
@@ -11501,8 +11565,11 @@ class MainWindow(QMainWindow):
     def _pending_downloads_path(self) -> Path:
         return app_data() / 'pending_downloads.json'
 
+    def _download_queue_store_path(self) -> Path:
+        return app_data() / 'download_queue_state.json'
+
     def _save_pending_downloads(self):
-        """Guarda o que estava na fila/baixando para oferecer de novo na próxima abertura."""
+        """Guarda fila pendente e falhas de download em disco para sobreviver ao fechamento."""
         items = []
         for job in list(self.active_jobs.values()):
             if isinstance(job.get('url'), str) and job.get('url'):
@@ -11510,26 +11577,54 @@ class MainWindow(QMainWindow):
         for q in list(self.queue):
             if len(q) >= 2 and isinstance(q[1], str) and q[1]:
                 items.append({'svc': q[0], 'url': q[1], 'disp': str(q[8]) if len(q) >= 9 else q[1]})
-        path = self._pending_downloads_path()
+        failed_items = list(getattr(self, '_last_failed_retry_items', []) or [])
+        raw_meta = dict(getattr(self, '_last_failed_retry_meta', {}) or {})
+        failed_meta = {k: str(v) for k, v in raw_meta.items()}
+        store_path = self._download_queue_store_path()
+        try:
+            if items or failed_items:
+                save_download_state(
+                    store_path,
+                    pending_items=items,
+                    failed_items=failed_items,
+                    failed_meta=failed_meta,
+                )
+            else:
+                clear_download_state(store_path)
+        except OSError:
+            pass
+        legacy = self._pending_downloads_path()
         try:
             if items:
-                path.write_text(json.dumps(items, ensure_ascii=False, indent=1), encoding='utf-8')
-            elif path.exists():
-                path.unlink()
+                legacy.write_text(json.dumps(items, ensure_ascii=False, indent=1), encoding='utf-8')
+            elif legacy.exists():
+                legacy.unlink()
         except OSError:
             pass
 
     def _restore_pending_downloads(self):
-        path = self._pending_downloads_path()
-        if not path.is_file():
-            return
-        try:
-            items = json.loads(path.read_text(encoding='utf-8'))
-            path.unlink()
-        except (OSError, ValueError):
-            return
+        state = load_download_state(self._download_queue_store_path())
+        legacy_path = self._pending_downloads_path()
+        legacy_items = []
+        if legacy_path.is_file():
+            try:
+                raw_leg = json.loads(legacy_path.read_text(encoding='utf-8'))
+                if isinstance(raw_leg, list):
+                    legacy_items = [x for x in raw_leg if isinstance(x, dict)]
+                legacy_path.unlink()
+            except (OSError, ValueError):
+                pass
+        pending = list(state.get('pending') or []) + legacy_items
+        failed = list(state.get('failedItems') or [])
+        failed_meta = dict(state.get('failedMeta') or {})
+        if failed:
+            self._last_failed_retry_items = failed
+            self._last_failed_retry_meta = failed_meta
+            if hasattr(self, 'retry_failed_btn'):
+                self.retry_failed_btn.setEnabled(True)
+                self.retry_failed_btn.setText(f'🔁 Repetir Falhas ({len(failed)})')
         urls = []
-        for it in items if isinstance(items, list) else []:
+        for it in pending:
             u = str((it or {}).get('url') or '').strip()
             if u and u not in urls:
                 urls.append(u)
@@ -11665,7 +11760,104 @@ class MainWindow(QMainWindow):
             f'• {len(missing)} pronto(s) no Explorar para baixar em 1 clique.',
         )
 
+    def _collect_portable_favorites_payload(self) -> tuple[list[dict], list[dict]]:
+        fav_items: list[dict] = []
+        for p_str in sorted(self._favorites):
+            p = Path(p_str)
+            art, alb = track_artist_album(p) if p.is_file() else ('', '')
+            title = p.stem
+            if ' - ' in title and not art:
+                art, title = title.split(' - ', 1)
+            fav_items.append({'title': title.strip(), 'artist': art.strip(), 'album': alb.strip()})
+        return fav_items, []
+
+    def _merge_lan_sync_bundle(self, parsed: dict) -> dict:
+        incoming = parsed.get('favorites') or []
+        local_idx: dict[tuple[str, str], str] = {}
+        for row in getattr(self, 'scan_rows', []) or []:
+            if len(row) >= 7:
+                local_idx[(str(row[1]).strip().casefold(), str(row[0]).strip().casefold())] = str(row[6])
+        matched_local = 0
+        for tr in incoming:
+            k = (str(tr.get('artist') or '').casefold(), str(tr.get('title') or '').casefold())
+            lp = local_idx.get(k)
+            if lp and lp not in self._favorites:
+                self._favorites.add(lp)
+                matched_local += 1
+        if matched_local:
+            self.settings.setValue('favorites', json.dumps(sorted(self._favorites), ensure_ascii=False))
+        return {'received': len(incoming), 'matchedLocal': matched_local}
+
+    def open_lan_sync_dialog(self):
+        if getattr(self, '_lan_sync_server', None) is not None:
+            try:
+                self._lan_sync_server.stop()
+            except Exception:
+                pass
+            self._lan_sync_server = None
+        srv = LanSyncServer(
+            export_provider=self._collect_portable_favorites_payload,
+            import_consumer=self._merge_lan_sync_bundle,
+        )
+        try:
+            url = srv.start()
+        except OSError as exc:
+            QMessageBox.warning(self, APP, f'Não foi possível abrir o servidor Wi-Fi local: {exc}')
+            return
+        self._lan_sync_server = srv
+        QApplication.clipboard().setText(url)
+        QMessageBox.information(
+            self,
+            f'{APP} — Sincronização Wi-Fi (PC ↔ Android)',
+            f'Servidor local ativo na sua rede Wi-Fi!\n\n'
+            f'No Zero Player Android, abra Configurações › Backup e Restauração › Sincronizar via Wi-Fi e cole:\n\n'
+            f'{url}\n\n'
+            f'Código de pareamento: {srv.token}\n'
+            f'(O endereço já foi copiado para a área de transferência. Clique em OK apenas quando terminar de sincronizar.)',
+        )
+        srv.stop()
+        self._lan_sync_server = None
+
+    def _show_update_available_dialog(self, info):
+        notes_preview = (info.notes or 'Nova versão disponível no GitHub.').strip()
+        if len(notes_preview) > 700:
+            notes_preview = notes_preview[:700].rstrip() + '…'
+        target_url = info.setup_url or info.portable_url or info.html_url
+        resp = QMessageBox.question(
+            self,
+            f'{APP} — Nova atualização disponível ({info.tag_name})',
+            f'Versão atual: v{APP_VERSION}\nNova versão: {info.tag_name}\n\n{notes_preview}\n\n'
+            f'Deseja abrir o download agora?',
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.Yes,
+        )
+        if resp == QMessageBox.Yes and target_url:
+            QDesktopServices.openUrl(QUrl(target_url))
+
+    def _check_app_updates_silent(self):
+        self._run_bg(
+            lambda: check_for_update(APP_VERSION),
+            lambda info, err: (self._show_update_available_dialog(info) if (not err and info) else None),
+        )
+
+    def check_app_updates_manual(self):
+        def done(info, err):
+            if err:
+                QMessageBox.warning(self, APP, f'Não foi possível verificar atualizações agora: {err}')
+            elif info:
+                self._show_update_available_dialog(info)
+            else:
+                QMessageBox.information(self, APP, f'O Zero Music PC já está atualizado (v{APP_VERSION}).')
+
+        self._run_bg(lambda: check_for_update(APP_VERSION), done)
+
     def closeEvent(self, event):
+        if getattr(self, '_lan_sync_server', None) is not None:
+            try:
+                self._lan_sync_server.stop()
+            except Exception:
+                pass
+            self._lan_sync_server = None
         if hasattr(self, '_mini_player') and self._mini_player is not None:
             self._mini_player.close()
         self._save_pending_downloads()

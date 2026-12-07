@@ -6,17 +6,41 @@ ROOT = Path(__file__).resolve().parents[0]
 
 class PackagingTests(unittest.TestCase):
     def test_scripts_exist(self):
-        for rel in ('build_windows.ps1', 'packaging/ZeroMusic.iss', 'app.py', 'audio_engine.py', 'tidal_engine.py', 'collect_licenses.py'):
+        for rel in (
+            'build_windows.ps1',
+            'packaging/ZeroMusic.iss',
+            'version.py',
+            'app.py',
+            'app_updater.py',
+            'download_queue_store.py',
+            'lan_sync.py',
+            'library_repair.py',
+            'audio_engine.py',
+            'tidal_engine.py',
+            'collect_licenses.py',
+        ):
             self.assertTrue((ROOT / rel).is_file(), rel)
 
     def test_entrypoints_parse(self):
-        for rel in ('app.py', 'audio_engine.py', 'tidal_engine.py', 'collect_licenses.py'):
+        for rel in (
+            'version.py',
+            'app.py',
+            'app_updater.py',
+            'download_queue_store.py',
+            'lan_sync.py',
+            'library_repair.py',
+            'audio_engine.py',
+            'tidal_engine.py',
+            'collect_licenses.py',
+        ):
             ast.parse((ROOT / rel).read_text(encoding='utf-8'))
 
     def test_no_data_deleted_on_uninstall(self):
         setup = (ROOT / 'packaging/ZeroMusic.iss').read_text(encoding='utf-8')
         self.assertNotIn('[UninstallDelete]', setup)
         self.assertIn('PrivilegesRequired=lowest', setup)
+        self.assertIn('#ifndef AppVersion', setup)
+        self.assertIn('ZeroMusic_Setup_v{#AppVersion}_Windows_x64', setup)
 
     def test_build_creates_single_zero_music_exe_with_hidden_ffmpeg(self):
         build = (ROOT / 'build_windows.ps1').read_text(encoding='utf-8')
@@ -24,6 +48,7 @@ class PackagingTests(unittest.TestCase):
         self.assertIn('--build-check', build)
         self.assertIn('ffmpeg', build)
         self.assertIn('_internal', build)
+        self.assertIn('/DAppVersion=$appVer', build)
 
 if __name__ == '__main__':
     unittest.main()

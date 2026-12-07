@@ -64,9 +64,17 @@ if ($chk.ExitCode -ne 0) { throw "ZeroMusic.exe --build-check falhou (exit=$($ch
 Get-Process -Name ZeroMusic -ErrorAction SilentlyContinue | Wait-Process -Timeout 30 -ErrorAction SilentlyContinue
 Write-Host 'Build-check OK'
 
-Write-Host '5/5 - Gerando ZIP Portatil + Instalador Setup v1.5.2'
+$appVer = $env:ZM_RELEASE_VERSION
+if (-not $appVer) {
+  $appVer = (& python -c "import version; print(version.APP_VERSION)").Trim()
+}
+$appVer = $appVer.TrimStart('v', 'V')
+if (-not $appVer) { $appVer = '1.8.0' }
+
+Write-Host "5/5 - Gerando ZIP Portatil + Instalador Setup v$appVer"
 Get-ChildItem release/MusicLibraryManager_* -ErrorAction SilentlyContinue | Remove-Item -Force
-$portable = Join-Path $root 'release/ZeroMusic_Portatil_v1.5.2_Windows_x64.zip'
+Get-ChildItem release/ZeroMusic_* -ErrorAction SilentlyContinue | Remove-Item -Force
+$portable = Join-Path $root "release/ZeroMusic_Portatil_v${appVer}_Windows_x64.zip"
 if (Test-Path $portable) { Remove-Item $portable -Force }
 Compress-Archive -Path $bin -DestinationPath $portable -CompressionLevel Optimal
 
@@ -80,9 +88,9 @@ if (-not $SkipInstaller) {
      if (-not $inno) { throw 'Inno Setup nao encontrado. Execute: choco install innosetup -y' }
      $isccPath = $inno
    } else { $isccPath = $iscc.Source }
-   & $isccPath 'packaging/ZeroMusic.iss'
+   & $isccPath "/DAppVersion=$appVer" 'packaging/ZeroMusic.iss'
    if ($LASTEXITCODE -ne 0) { throw 'Falha Inno Setup' }
-   $setup = Join-Path $root 'release/ZeroMusic_Setup_v1.5.2_Windows_x64.exe'
-   if (-not (Test-Path $setup)) { throw 'Setup.exe nao gerado' }
+   $setup = Join-Path $root "release/ZeroMusic_Setup_v${appVer}_Windows_x64.exe"
+   if (-not (Test-Path $setup)) { throw "Setup.exe nao gerado: $setup" }
 }
 Get-ChildItem release\* -File | ForEach-Object { Write-Host ($_.Name + ': ' + $_.Length + ' bytes') }
