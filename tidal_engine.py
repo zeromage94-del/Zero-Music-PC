@@ -592,8 +592,16 @@ def download_tidal_resource_native(
             mbps = (len(raw_payload) * 8) / (elapsed * 1_000_000)
 
             target_ext = '.flac' if getattr(stream, 'audioQuality', '') in ('LOSSLESS', 'HI_RES_LOSSLESS') else ext
-            # Reject an empty/truncated/mislabelled payload before it reaches disk.
-            verify_audio_payload(raw_payload, target_ext)
+            # Rejeita respostas vazias, HTML/JSON de erro ou contêiner inválido ANTES de gravar no disco.
+            # Nota: streams DASH/HI_RES_LOSSLESS do TIDAL chegam em contêiner MP4/fMP4 ('ftyp') contendo FLAC,
+            # que é desembrulhado logo abaixo por unwrap_flac_no_window() via FFmpeg.
+            head_probe = raw_payload[:64].lstrip()
+            if head_probe.startswith((b'<', b'{', b'[')):
+                raise DownloadError('servidor retornou HTML/JSON de erro em vez de áudio')
+            is_mp4_wrapped = len(raw_payload) >= 12 and raw_payload[4:8] == b'ftyp'
+            pre_check_ext = '.m4a' if (target_ext == '.flac' and is_mp4_wrapped) else target_ext
+            verify_audio_payload(raw_payload, pre_check_ext)
+
             dest = (out_dir / rel_stem).with_suffix(target_ext)
             dest.parent.mkdir(parents=True, exist_ok=True)
             if dest.exists():
@@ -608,6 +616,14 @@ def download_tidal_resource_native(
             t_tag0 = time.perf_counter()
             if target_ext == '.flac' and not cancel_ev.is_set():
                 unwrap_flac_no_window(dest, ffmpeg_bin)
+                # Validação final pós-unwrap: garante assinatura fLaC real no arquivo salvo
+                final_head = dest.read_bytes()[:16] if dest.is_file() else b''
+                if not final_head.startswith(b'fLaC'):
+                    try:
+                        dest.unlink()
+                    except OSError:
+                        pass
+                    raise DownloadError('falha ao desembrulhar contêiner MP4/DASH para FLAC válido')
 
             if cancel_ev.is_set():
                 return

@@ -69,14 +69,11 @@ Item {
                     visible: root.w("refresh").visible === true
                     kind: "refresh"; iconSize: 17
                     enabledLook: root.w("refresh").enabled !== false
+                    spinning: root.w("refresh").enabled === false && !root.reducedMotion
                     tip: root.w("refresh").tip || "Atualizar"
                     tipBelow: true
                     hoverFill: Qt.rgba(1, 1, 1, 0.14)
                     onClicked: page.click("refresh")
-                    RotationAnimator on rotation {
-                        running: root.w("refresh").enabled === false && !root.reducedMotion
-                        from: 0; to: 360; duration: 900; loops: Animation.Infinite
-                    }
                 }
             }
 

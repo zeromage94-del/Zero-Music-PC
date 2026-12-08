@@ -176,7 +176,7 @@ _SPOTIFY_PATHFINDER_HASHES = {
     'fetchPlaylist': '21ea11a6ac75a5f3e01fd365d29c18e0a4a8b7dc09f89bbb5d73910190c6acaf',
     'getAlbum': '0b6ce3511e1b02e4a40fa95440f992acbe85080eb308af9194322d708fc1914f',
 }
-_VARIANT_WORDS = frozenset({'remix', 'karaoke', 'cover', 'tribute', 'instrumental', 'acapella', 'acoustic', 'live', 'sped', 'slowed'})
+_VARIANT_WORDS = frozenset({'remix', 'karaoke', 'cover', 'tribute', 'instrumental', 'acapella', 'acoustic', 'live', 'sped', 'slowed', 'session', 'bbc'})
 _BASE_SUFFIX_RE = re.compile(
     r'\s*(?:'
     r'-\s*(?:remaster(?:ed)?(?:\s+\d{4})?|\d{4}\s+remaster(?:ed)?|album version|original version|radio edit|single version|explicit|clean|from\s+"[^"]*"|spider-man:.*|soundtrack.*)'
@@ -522,8 +522,29 @@ def _fetch_spotify_pathfinder_preview(kind: str, res_id: str, emb_html: str = ''
         with urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode('utf-8', 'replace'))
 
+    def _pick_spotify_img(obj: object) -> str:
+        if isinstance(obj, dict):
+            sources = obj.get('sources') or obj.get('image') or []
+            if isinstance(sources, list) and sources:
+                best = sorted(
+                    (s for s in sources if isinstance(s, dict) and s.get('url')),
+                    key=lambda s: int(s.get('width') or s.get('maxWidth') or 0),
+                    reverse=True,
+                )
+                if best:
+                    return str(best[0].get('url') or '')
+            if obj.get('url'):
+                return str(obj.get('url') or '')
+        elif isinstance(obj, list):
+            for entry in obj:
+                picked = _pick_spotify_img(entry)
+                if picked:
+                    return picked
+        return ''
+
     tracks: list[dict] = []
     title = f'Spotify {kind}'
+    hero_cov = ''
     offset = 0
     refreshed = False
     while offset < 10000:
@@ -545,6 +566,7 @@ def _fetch_spotify_pathfinder_preview(kind: str, res_id: str, emb_html: str = ''
             root = data_root.get('playlistV2') or {}
             if offset == 0:
                 title = str(root.get('name') or title)
+                hero_cov = _pick_spotify_img((root.get('images') or {}).get('items') or root.get('images'))
             block = root.get('content') or {}
             total = int(block.get('totalCount') or 0)
             items = block.get('items') or []
@@ -560,20 +582,24 @@ def _fetch_spotify_pathfinder_preview(kind: str, res_id: str, emb_html: str = ''
                     if (a.get('profile') or {}).get('name')
                 )
                 dur_ms = int((td.get('trackDuration') or {}).get('totalMilliseconds') or 0)
+                alb_obj = td.get('albumOfTrack') or {}
+                t_cov = _pick_spotify_img(alb_obj.get('coverArt')) or hero_cov
                 tracks.append({
                     'index': len(tracks) + 1,
                     'title': str(td.get('name') or f'Faixa {len(tracks) + 1}'),
                     'artist': arts,
-                    'album': str((td.get('albumOfTrack') or {}).get('name') or ''),
+                    'album': str(alb_obj.get('name') or ''),
                     'duration_s': dur_ms // 1000,
                     'isrc': '',
-                    'quality': 'Spotify HQ (ou TIDAL FLAC)',
+                    'quality': 'Spotify HQ (ou TIDAL/Qobuz FLAC)',
                     'url': f'https://open.spotify.com/track/{tid}' if tid else f'https://open.spotify.com/{kind}/{res_id}',
+                    'cover_url': t_cov,
                 })
         else:
             root = data_root.get('albumUnion') or {}
             if offset == 0:
                 title = str(root.get('name') or title)
+                hero_cov = _pick_spotify_img(root.get('coverArt'))
             block = root.get('tracksV2') or root.get('tracks') or {}
             total = int(block.get('totalCount') or 0)
             items = block.get('items') or []
@@ -594,15 +620,16 @@ def _fetch_spotify_pathfinder_preview(kind: str, res_id: str, emb_html: str = ''
                     'album': title,
                     'duration_s': dur_ms // 1000,
                     'isrc': '',
-                    'quality': 'Spotify HQ (ou TIDAL FLAC)',
+                    'quality': 'Spotify HQ (ou TIDAL/Qobuz FLAC)',
                     'url': f'https://open.spotify.com/track/{tid}' if tid else f'https://open.spotify.com/{kind}/{res_id}',
+                    'cover_url': hero_cov,
                 })
         offset += len(items)
         if not items or (total and offset >= total):
             break
     if not tracks:
         return None
-    return {'title': title, 'source': 'Spotify', 'tracks': tracks}
+    return {'title': title, 'source': 'Spotify', 'cover_url': hero_cov, 'tracks': tracks}
 
 
 def _fetch_spotify_embed_preview(url: str, timeout: int = 12) -> dict | None:
@@ -634,6 +661,20 @@ def _fetch_spotify_embed_preview(url: str, timeout: int = 12) -> dict | None:
     if not isinstance(ent, dict):
         return None
     title = str(ent.get('name') or ent.get('title') or f'Spotify {kind}')
+    hero_cov = ''
+    for imgs in (
+        (ent.get('visualIdentity') or {}).get('image') or [],
+        (ent.get('coverArt') or {}).get('sources') or [],
+    ):
+        if isinstance(imgs, list) and imgs:
+            best = sorted(
+                (i for i in imgs if isinstance(i, dict) and i.get('url')),
+                key=lambda i: int(i.get('maxWidth') or i.get('width') or 0),
+                reverse=True,
+            )
+            if best:
+                hero_cov = str(best[0].get('url') or '')
+                break
     tlist = ent.get('trackList') or []
     tracks: list[dict] = []
     if kind == 'track' and not tlist and ent.get('title'):
@@ -645,14 +686,21 @@ def _fetch_spotify_embed_preview(url: str, timeout: int = 12) -> dict | None:
             'album': '',
             'duration_s': int((ent.get('duration') or 0) // 1000),
             'isrc': '',
-            'quality': 'Spotify HQ (ou TIDAL FLAC via ISRC)',
+            'quality': 'Spotify HQ (ou TIDAL/Qobuz FLAC)',
             'url': f'https://open.spotify.com/track/{res_id}',
+            'cover_url': hero_cov,
         })
     else:
         for idx, item in enumerate(tlist, start=1):
             uri = str(item.get('uri') or '')
             tid = uri.split(':')[-1] if uri.startswith('spotify:track:') else ''
             t_url = f'https://open.spotify.com/track/{tid}' if tid else url
+            item_cov = ''
+            cov_obj = item.get('coverArt') or {}
+            if isinstance(cov_obj, dict) and cov_obj.get('sources'):
+                srcs = [s for s in cov_obj['sources'] if isinstance(s, dict) and s.get('url')]
+                if srcs:
+                    item_cov = str(srcs[0]['url'])
             tracks.append({
                 'index': idx,
                 'title': str(item.get('title') or f'Faixa {idx}'),
@@ -660,12 +708,13 @@ def _fetch_spotify_embed_preview(url: str, timeout: int = 12) -> dict | None:
                 'album': title if kind == 'album' else '',
                 'duration_s': int((item.get('duration') or 0) // 1000),
                 'isrc': '',
-                'quality': 'Spotify HQ (ou TIDAL FLAC via ISRC)',
+                'quality': 'Spotify HQ (ou TIDAL/Qobuz FLAC)',
                 'url': t_url,
+                'cover_url': item_cov or hero_cov,
             })
     if not tracks:
         return None
-    return {'title': title, 'source': 'Spotify', 'tracks': tracks}
+    return {'title': title, 'source': 'Spotify', 'cover_url': hero_cov, 'tracks': tracks}
 
 
 def fetch_playlist_preview(url: str, tidal_token: str = '', country_code: str = 'BR',

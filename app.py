@@ -3282,23 +3282,28 @@ class PlaylistPreviewDialog(QDialog):
         self.filter_input.setPlaceholderText('Filtrar por título ou artista...')
         self.filter_input.textChanged.connect(self._apply_filter)
         bar.addWidget(self.filter_input, stretch=1)
-        self.match_tidal_btn = ZButton('💎 Converter → TIDAL FLAC (ISRC)')
+        self.match_tidal_btn = ZButton('💎 Converter → TIDAL / Qobuz FLAC (ISRC)')
         self.match_tidal_btn.clicked.connect(self._match_tidal_flac)
         bar.addWidget(self.match_tidal_btn)
         layout.addLayout(bar)
 
-        self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(['✓', 'Faixa', 'Artista', 'Qualidade / Fonte'])
+        self.table = QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels(['✓', '#', 'Faixa', 'Artista', 'Álbum', 'Duração / Fonte'])
         self.table.verticalHeader().setVisible(False)
+        self.table.setIconSize(QSize(38, 38))
+        self.table.verticalHeader().setDefaultSectionSize(44)
         self.table.setAlternatingRowColors(True)
         self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.table.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Interactive)
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Interactive)
-        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeToContents)
-        self.table.setColumnWidth(1, 300)
-        self.table.setColumnWidth(2, 220)
+        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Interactive)
+        self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.Interactive)
+        self.table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeToContents)
+        self.table.setColumnWidth(2, 260)
+        self.table.setColumnWidth(3, 180)
+        self.table.setColumnWidth(4, 170)
         layout.addWidget(self.table, stretch=1)
 
         foot = QHBoxLayout()
@@ -3346,7 +3351,11 @@ class PlaylistPreviewDialog(QDialog):
             self.header_lbl.setText(f'{self.preview_title} • {len(self.tracks)} faixa(s)')
             if data.get('note'):
                 self.status_lbl.setText(str(data['note']))
-            self.match_tidal_btn.setVisible(src != 'TIDAL' and bool(tok))
+            has_qobuz = bool(
+                self.host.settings.value('qobuzAppId', '')
+                and self.host._read_vault_secret('qobuz-user-token', 'qobuzUserToken')
+            )
+            self.match_tidal_btn.setVisible(src != 'TIDAL' and (bool(tok) or has_qobuz))
             self._populate()
             self.dl_sel_btn.setEnabled(bool(self.tracks))
 
@@ -3356,7 +3365,7 @@ class PlaylistPreviewDialog(QDialog):
         self.table.setUpdatesEnabled(False)
         try:
             self.table.setRowCount(0)
-            for tr in self.tracks:
+            for idx, tr in enumerate(self.tracks, start=1):
                 r = self.table.rowCount()
                 self.table.insertRow(r)
                 chk = QTableWidgetItem()
@@ -3364,9 +3373,25 @@ class PlaylistPreviewDialog(QDialog):
                 chk.setCheckState(Qt.Checked)
                 chk.setData(Qt.UserRole, tr)
                 self.table.setItem(r, 0, chk)
-                self.table.setItem(r, 1, QTableWidgetItem(str(tr.get('title') or '')))
-                self.table.setItem(r, 2, QTableWidgetItem(str(tr.get('artist') or '')))
-                self.table.setItem(r, 3, QTableWidgetItem(str(tr.get('quality') or '')))
+                self.table.setItem(r, 1, QTableWidgetItem(str(idx)))
+                title_item = QTableWidgetItem(str(tr.get('title') or ''))
+                cov_url = str(tr.get('cover_url') or tr.get('cover_big') or tr.get('image') or '').strip()
+                if cov_url and hasattr(self.host, '_load_thumb'):
+                    cached = self.host._thumb_cache.get(cov_url)
+                    if cached and not cached.isNull():
+                        title_item.setIcon(QIcon(cached.scaled(38, 38, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)))
+                    else:
+                        def _on_cov(pix, _row=r):
+                            if _row < self.table.rowCount() and self.table.item(_row, 2) and pix and not pix.isNull():
+                                self.table.item(_row, 2).setIcon(QIcon(pix.scaled(38, 38, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)))
+                        self.host._load_thumb(cov_url, _on_cov)
+                self.table.setItem(r, 2, title_item)
+                self.table.setItem(r, 3, QTableWidgetItem(str(tr.get('artist') or '')))
+                self.table.setItem(r, 4, QTableWidgetItem(str(tr.get('album') or '')))
+                dur_s = int(tr.get('duration_s') or 0)
+                dur_txt = f'{dur_s // 60}:{dur_s % 60:02d}' if dur_s > 0 else ''
+                qual_txt = str(tr.get('quality') or 'Auto (TIDAL/Qobuz)')
+                self.table.setItem(r, 5, QTableWidgetItem(f'{dur_txt} • {qual_txt}'.strip(' •')))
         finally:
             self.table.setUpdatesEnabled(True)
 
@@ -3378,7 +3403,7 @@ class PlaylistPreviewDialog(QDialog):
     def _apply_filter(self, txt: str):
         q = txt.strip().lower()
         for r in range(self.table.rowCount()):
-            t = (self.table.item(r, 1).text() + ' ' + self.table.item(r, 2).text()).lower()
+            t = (self.table.item(r, 2).text() + ' ' + self.table.item(r, 3).text() + ' ' + self.table.item(r, 4).text()).lower()
             self.table.setRowHidden(r, bool(q and q not in t))
 
     def _set_all_checked(self, checked: bool):
@@ -3858,14 +3883,13 @@ class NativeDownloadWorker(QThread):
             else:
                 use_subprocess = True
                 spot_q = str(c.get('spot_quality') or 'm4a_raw')
-                use_qobuz_native = (
+                has_qobuz = bool(c.get('qobuz_app_id')) and bool(c.get('qobuz_token'))
+                has_tidal = bool(c.get('tidal_token'))
+                # Prioridade automática: se TIDAL não está conectado e Qobuz está, usa Qobuz automaticamente!
+                use_qobuz_native = has_qobuz and (
                     spot_q in ('qobuz_flac', 'qobuz_mp3_320')
-                    and bool(c.get('qobuz_app_id'))
-                    and bool(c.get('qobuz_token'))
-                ) or (
-                    svc == 'Qobuz'
-                    and bool(c.get('qobuz_app_id'))
-                    and bool(c.get('qobuz_token'))
+                    or svc == 'Qobuz'
+                    or (svc == 'Spotify' and not has_tidal)
                 )
                 if use_qobuz_native and svc in ('Spotify', 'YouTube Music', 'Bandcamp', 'SoundCloud', 'Qobuz'):
                     try:
@@ -3963,10 +3987,18 @@ class NativeDownloadWorker(QThread):
                                     orch.resume()
                                 pct = int(round(snap.progress_pct))
                                 spd_mb = snap.speed_bytes_per_sec / (1024 * 1024)
-                                st = f'Qobuz/TIDAL {snap.completed + snap.skipped_existing}/{snap.total} • {spd_mb:.1f} MB/s'
+                                spd_txt = f'{spd_mb:.1f} MB/s' if spd_mb > 0.01 else 'Qobuz'
                                 if snap.eta_sec and snap.eta_sec > 0:
-                                    st += f' • ETA {int(snap.eta_sec)}s'
-                                emit_prog(pct, st)
+                                    spd_txt += f' • ETA {int(snap.eta_sec)}s'
+                                emit_prog({
+                                    'title': result_title,
+                                    'cur': snap.completed + snap.skipped_existing,
+                                    'total': max(1, snap.total),
+                                    'pct': pct,
+                                    'track': getattr(snap, 'current_track', '') or f'Qobuz/TIDAL ({snap.failed} falha)',
+                                    'speed': spd_txt,
+                                    'dest': str(target_dir),
+                                })
 
                             emit_log(f'👑 Motor Qobuz iniciado ({len(q_queries)} faixas, TIDAL como reserva)...')
                             snap_final = orch.download_playlist(
@@ -4062,8 +4094,58 @@ class NativeDownloadWorker(QThread):
                                     custom_title=result_title,
                                 )
                                 recent.extend(sub_res.get('files') or [])
-                                failed_items.extend(sub_res.get('failed') or [])
+                                tidal_failed = list(sub_res.get('failed') or [])
+                                # Fallback automático TIDAL -> Qobuz quando TIDAL falhou em alguma faixa!
+                                if tidal_failed and has_qobuz and not cancel_ev.is_set():
+                                    emit_log(f'👑 Tentando {len(tidal_failed)} faixa(s) que falharam no TIDAL automaticamente via Qobuz...')
+                                    q_fb_eng = QobuzEngine(
+                                        app_id=str(c.get('qobuz_app_id') or ''),
+                                        user_auth_token=str(c.get('qobuz_token') or ''),
+                                        app_secrets=[s.strip() for s in str(c.get('qobuz_secrets') or '').split(',') if s.strip()],
+                                        cache_path=app_data() / 'qobuz_match_cache.json',
+                                    )
+                                    q_fb_orch = DownloadOrchestrator(qobuz=q_fb_eng, max_workers=min(4, max(1, int(c.get('threads', DEFAULT_THREADS)))))
+                                    fb_queries = []
+                                    for fi in tidal_failed:
+                                        ft = str(fi.get('title') or '')
+                                        fa = str(fi.get('artist') or '')
+                                        if ' - ' in ft and not fa:
+                                            fa, ft = ft.split(' - ', 1)
+                                        fb_queries.append(TrackQuery(title=ft.strip(), artist=fa.strip(), album=str(fi.get('album') or ''), isrc=str(fi.get('isrc') or '')))
+                                    fb_snap = q_fb_orch.download_playlist(result_title or 'Playlist', fb_queries, staging_dir, format_id=FORMAT_FLAC_HIRES_192)
+                                    recent.extend([Path(r.path) for r in fb_snap.results if r.path and r.status in ('Concluído', 'Já baixado')])
+                                    failed_items.extend([
+                                        {'url': '', 'title': r.title, 'artist': r.artist, 'album': r.album, 'error': r.error}
+                                        for r in fb_snap.results if r.status == 'Falhou'
+                                    ])
+                                else:
+                                    failed_items.extend(tidal_failed)
                                 done_cnt += len(tidal_tracks)
+                            if other_tracks and has_qobuz and not cancel_ev.is_set():
+                                emit_log(f'👑 Buscando {len(other_tracks)} faixa(s) sem equivalente TIDAL automaticamente no Qobuz (ISRC)...')
+                                q_fb_eng = QobuzEngine(
+                                    app_id=str(c.get('qobuz_app_id') or ''),
+                                    user_auth_token=str(c.get('qobuz_token') or ''),
+                                    app_secrets=[s.strip() for s in str(c.get('qobuz_secrets') or '').split(',') if s.strip()],
+                                    cache_path=app_data() / 'qobuz_match_cache.json',
+                                )
+                                q_fb_orch = DownloadOrchestrator(qobuz=q_fb_eng, max_workers=min(4, max(1, int(c.get('threads', DEFAULT_THREADS)))))
+                                q_other = [
+                                    TrackQuery(
+                                        title=str(t.get('title') or ''),
+                                        artist=str(t.get('artist') or ''),
+                                        album=str(t.get('album') or ''),
+                                        duration_sec=int(t.get('duration_s') or 0),
+                                        isrc=str(t.get('isrc') or ''),
+                                    )
+                                    for t in other_tracks
+                                ]
+                                snap_other = q_fb_orch.download_playlist(result_title or 'Playlist', q_other, staging_dir, format_id=FORMAT_FLAC_HIRES_192)
+                                recent.extend([Path(r.path) for r in snap_other.results if r.path and r.status in ('Concluído', 'Já baixado')])
+                                still_missing = [r for r in snap_other.results if r.status == 'Falhou']
+                                for r in still_missing:
+                                    failed_items.append({'url': '', 'title': r.title, 'artist': r.artist, 'album': r.album, 'error': r.error or 'Não encontrada no TIDAL/Qobuz'})
+                                other_tracks = []
                             if other_tracks and not cancel_ev.is_set():
                                 emit_log(f'ℹ Baixando {len(other_tracks)} faixa(s) sem equivalente TIDAL em HQ nativa (paralelo)...')
                                 from concurrent.futures import ThreadPoolExecutor
@@ -4244,6 +4326,27 @@ def _tidal_track_id(tr: dict) -> str:
     return ''
 
 
+def _load_app_icon() -> QIcon:
+    """Carrega o ícone oficial do Zero Music (.ico / .png) tanto em dev quanto congelado no PyInstaller."""
+    candidates: list[Path] = []
+    meipass = getattr(sys, '_MEIPASS', None)
+    if meipass:
+        candidates.append(Path(meipass) / 'assets' / 'zero_music.ico')
+        candidates.append(Path(meipass) / 'assets' / 'zero_music.png')
+    exe_dir = Path(sys.executable).resolve().parent
+    candidates.append(exe_dir / '_internal' / 'assets' / 'zero_music.ico')
+    candidates.append(exe_dir / 'assets' / 'zero_music.ico')
+    here = Path(__file__).resolve().parent
+    candidates.append(here / 'assets' / 'zero_music.ico')
+    candidates.append(here / 'assets' / 'zero_music.png')
+    for p in candidates:
+        if p.is_file():
+            ico = QIcon(str(p))
+            if not ico.isNull():
+                return ico
+    return QIcon()
+
+
 class MainWindow(QMainWindow):
     _thumbReady = Signal(str, object)
     _localCoverReady = Signal(int, str, object, str, str, str)
@@ -4251,17 +4354,32 @@ class MainWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle('Zero Music v1.0 — TIDAL Hi-Fi & Poweramp Edition')
+        self.setWindowTitle(f'Zero Music v{APP_VERSION}')
+        app_ico = _load_app_icon()
+        if not app_ico.isNull():
+            self.setWindowIcon(app_ico)
         self.resize(1320, 860)
         self.setMinimumSize(980, 680)
         self.settings = QSettings('LocalDesktop', APP_ID)
-        default_base = Path.home() / 'Music' / 'Music Library Manager'
-        self.base = Path(self.settings.value('output', str(default_base)))
+        default_base = Path.home() / 'Music' / 'ZeroMusic'
+        raw_saved = str(self.settings.value('output', '') or '').strip()
+        cand_base = Path(raw_saved) if raw_saved else default_base
+        # Proteção: nunca aceitar uma pasta temporária de teste (Temp\tmp*) como biblioteca real
+        try:
+            temp_root = Path(tempfile.gettempdir()).resolve()
+            is_stale_tmp = (
+                temp_root in cand_base.resolve().parents
+                and cand_base.name.lower().startswith('tmp')
+                and not cand_base.exists()
+            )
+        except Exception:
+            is_stale_tmp = False
+        self.base = default_base if is_stale_tmp else cand_base
         try:
             self.base.mkdir(parents=True, exist_ok=True)
         except OSError:
             pass
-        if not self.settings.value('output'):
+        if not raw_saved or is_stale_tmp:
             self.settings.setValue('output', str(self.base))
 
         self.queue: list[tuple] = []
@@ -4525,7 +4643,7 @@ class MainWindow(QMainWindow):
         self.nav_views: list[str | None] = []
         self.nav_sections: list[str] = []
         nav_sections = [
-            ('', [('Início', TAB_HOME, None, 'home'), ('Explorar TIDAL', TAB_EXPLORE, None, 'explore'),
+            ('', [('Início', TAB_HOME, None, 'home'),
                   ('Rádio', TAB_RADIO, None, 'radio')]),
             ('BIBLIOTECA', [
                 ('Músicas', TAB_LIBRARY, 'songs', 'songs'),
@@ -5345,8 +5463,8 @@ class MainWindow(QMainWindow):
         self.quality.addItem('FLAC Máxima Hi-Res: até 24-bit / 192 kHz (MAX)', 'max')
         self.quality.addItem('FLAC CD Lossless: 16-bit / 44,1 kHz (HIGH)', 'high')
         self.quality.addItem('AAC Alta Qualidade: 320 kbps (NORMAL)', 'normal')
-        self.quality.addItem('⌚ MP3 Relógio / Universal (256 kbps • Huawei Fit 5)', 'mp3_watch')
-        self.quality.setCurrentIndex(int(self.settings.value('qualityIndex', 0)))
+        saved_qi = min(2, max(0, int(self.settings.value('qualityIndex', 0))))
+        self.quality.setCurrentIndex(saved_qi)
         self.quality.currentIndexChanged.connect(lambda: self.settings.setValue('qualityIndex', self.quality.currentIndex()))
         q_grid.addWidget(self.quality, 0, 1)
 
@@ -5439,9 +5557,14 @@ class MainWindow(QMainWindow):
 
         # Live Queue + Log
         q = self._card(layout)
-        hdr = QHBoxLayout()
-        hdr.addWidget(QLabel('<b>Fila de downloads ao vivo</b>'))
-        hdr.addStretch()
+        hdr_title_row = QHBoxLayout()
+        hdr_title_row.addWidget(QLabel('<b>Fila de downloads ao vivo</b>'))
+        hdr_title_row.addStretch()
+        self.queue_dest_lbl = QLabel(f'Pasta de destino: {self.base}')
+        self.queue_dest_lbl.setObjectName('sub')
+        hdr_title_row.addWidget(self.queue_dest_lbl)
+        q.addLayout(hdr_title_row)
+        hdr = FlowLayout(spacing=6)
         self.retry_failed_btn = ZButton('🔁 Repetir Falhas')
         self.retry_failed_btn.setEnabled(False)
         self.retry_failed_btn.setToolTip('Reprocessa apenas as faixas que falharam no último download, sem baixar novamente o que já deu certo')
@@ -5549,7 +5672,7 @@ class MainWindow(QMainWindow):
         layout.setSpacing(10)
 
         top = QHBoxLayout()
-        title = QLabel('Músicas • Poweramp')
+        title = QLabel('Músicas')
         title.setObjectName('headline')
         top.addWidget(title)
         top.addStretch()
@@ -5563,45 +5686,17 @@ class MainWindow(QMainWindow):
         layout.addLayout(top)
 
         act_bar = FlowLayout(spacing=6)
-        b_spec = ZButton('🔬 FLAC Falso')
-        b_spec.setObjectName('chip')
-        b_spec.clicked.connect(self.run_spectral_audit)
-        b_audit = ZButton('🧹 Auditar Integridade')
-        b_audit.setObjectName('chip')
-        b_audit.setToolTip('Verifica arquivos corrompidos, duplicatas e .part antigos sem apagar músicas válidas')
-        b_audit.clicked.connect(self.run_offline_library_audit)
-        b_comp = ZButton('📱 Opus 160k')
-        b_comp.setObjectName('chip')
-        b_comp.clicked.connect(self.export_compact_for_phone)
-        b_watch = ZButton('⌚ Relógio (MP3)')
-        b_watch.setObjectName('chip')
-        b_watch.setToolTip('Converter faixas para MP3 256 kbps compatível com Huawei Watch Fit 5 e qualquer aparelho')
-        b_watch.clicked.connect(self.export_watch_mp3)
-        b_send = ZButton('📲 Enviar S25/MTP')
-        b_send.setObjectName('chip')
-        b_send.clicked.connect(self.send_to_phone_or_usb)
-        b_m3u8 = ZButton('📤 .m3u8 Poweramp')
-        b_m3u8.setObjectName('chip')
-        b_m3u8.setToolTip('Exportar playlist .m3u8 desta pasta para abrir no Poweramp Android')
-        b_m3u8.clicked.connect(self._export_library_m3u8)
         b_open = ZButton('📂 Pasta')
         b_open.setObjectName('chip')
         b_open.clicked.connect(self._open_library_selected_folder)
-        b_health = ZButton('🧹 Verificar Biblioteca')
-        b_health.setObjectName('chip')
-        b_health.setToolTip('Procura duplicatas (respeitando remix/live/acoustic), arquivos incompletos ou corrompidos '
-                            'e registros órfãos. Nada é apagado: os arquivos só são movidos para revisão se você confirmar.')
-        b_health.clicked.connect(self.run_library_health_check)
-        self.lib_health_btn = b_health
         self.lib_eq_combo = ZComboBox()
-        self.lib_eq_combo.setToolTip('Preset Equalizador Poweramp (FFmpeg lossless)')
+        self.lib_eq_combo.setToolTip('Equalizador (desligado/Flat por padrão para preservar o áudio original)')
         for eq_k, (eq_lbl, _af) in EQ_PRESETS.items():
             self.lib_eq_combo.addItem(f'🎛 EQ: {eq_lbl}', eq_k)
         self.lib_eq_combo.currentIndexChanged.connect(lambda _i: self._set_eq_preset(str(self.lib_eq_combo.currentData() or 'flat')))
         b_meta = ZButton('🏷 Recuperar Metadados')
         b_meta.setObjectName('chip')
-        b_meta.setToolTip('Completa título, artista, álbum, ano, ISRC e capa das músicas já baixadas sem baixar de novo. '
-                          'Usa as tags existentes, o nome do arquivo e o MusicBrainz (ISRC primeiro). Só preenche o que falta.')
+        b_meta.setToolTip('Completa título, artista, álbum, ano, ISRC e capa das músicas já baixadas sem baixar de novo.')
         b_meta.clicked.connect(self.run_metadata_recovery)
         self.lib_meta_btn = b_meta
         b_tags = ZButton('✏ Editar Tags/Capa')
@@ -5609,7 +5704,7 @@ class MainWindow(QMainWindow):
         b_tags.setToolTip('Edita rapidamente título, artista, álbum e capa embutida da faixa selecionada (FLAC/MP3/M4A)')
         b_tags.clicked.connect(self.edit_selected_track_tags)
         self.lib_tags_btn = b_tags
-        for btn in (b_spec, b_audit, b_comp, b_watch, b_send, b_m3u8, b_open, b_health, b_meta, b_tags):
+        for btn in (b_open, b_meta, b_tags):
             act_bar.addWidget(btn)
         act_bar.addWidget(self.lib_eq_combo)
         act_bar.addStretch()
@@ -6791,9 +6886,13 @@ class MainWindow(QMainWindow):
         if hasattr(self, 'right_tidal_detail'):
             self.right_tidal_detail.setText(detail_txt)
         if hasattr(self, 'deps_label'):
+            has_qobuz = bool(
+                self.settings.value('qobuzAppId', '')
+                and self._read_vault_secret('qobuz-user-token', 'qobuzUserToken')
+            )
             self.deps_label.setText(
-                f'tiddl: {"OK" if tiddl_bin else "ausente"}  •  '
-                f'spotDL: {"OK" if spotdl_bin else "ausente"}  •  '
+                f'TIDAL/tiddl: {"OK" if tiddl_bin else "ausente"}  •  '
+                f'Qobuz: {"Conectado" if has_qobuz else "não configurado"}  •  '
                 f'yt-dlp: {"OK" if ytdlp_bin else "ausente"}  •  '
                 f'FFmpeg: {"OK" if ffmpeg_bin else "ausente"}'
             )
@@ -6820,10 +6919,11 @@ class MainWindow(QMainWindow):
         return exp_warn
 
     def _refresh_deps(self, force_token_refresh: bool = False):
+        import importlib.util
         t0 = time.perf_counter()
-        tiddl_bin = executable('tiddl')
+        tiddl_bin = executable('tiddl') or ('python:tiddl' if importlib.util.find_spec('tiddl') else None)
         spotdl_bin = executable('spotdl')
-        ytdlp_bin = executable('yt-dlp')
+        ytdlp_bin = executable('yt-dlp') or ('python:yt_dlp' if importlib.util.find_spec('yt_dlp') else None)
         ffmpeg_bin = executable('ffmpeg')
         info = read_tidal_token_info()
         exp_warn = self._apply_deps_ui(info, tiddl_bin, spotdl_bin, ytdlp_bin, ffmpeg_bin)
@@ -7447,12 +7547,16 @@ class MainWindow(QMainWindow):
         if cancelled:
             status_txt = 'Cancelado'
         elif exit_code == 0 and not failed_items:
-            status_txt = 'Concluído'
+            status_txt = f'Concluído ({len(recent)} faixa(s))' if recent else 'Concluído'
         elif recent:
             status_txt = f'Parcial ({len(recent)} ok, {len(failed_items)} falha)' if failed_items else f'Parcial ({len(recent)})'
+        elif failed_items:
+            status_txt = f'Falhou ({len(failed_items)} falha(s))'
         else:
-            status_txt = f'Falha ({exit_code})'
+            status_txt = f'Falhou (código {exit_code})'
         self._status(row, status_txt)
+        if hasattr(self, 'queue_dest_lbl'):
+            self.queue_dest_lbl.setText(f'Pasta de destino: {target_dir}')
         if title and title != url:
             self._set_row_name(row, title)
 
@@ -7470,6 +7574,8 @@ class MainWindow(QMainWindow):
             self._lib_scan_sig = None
             self.open_last_btn.setEnabled(True)
             self.open_last_btn.setToolTip(str(target_dir))
+            if not self.shutting_down:
+                QTimer.singleShot(350, lambda: self.scan_library(force=True))
             if audits:
                 _, fmt, qual, has_cov = audits[-1]
                 self.right_track_title.setText(f'{len(recent)} faixa(s) em {target_dir.name}')
@@ -10342,8 +10448,10 @@ class MainWindow(QMainWindow):
         for key, (h_, l_) in self.radio_sections.items():
             h_.setVisible(l_.count() > 0)
             l_.setVisible(l_.count() > 0)
-        if not read_tidal_token_info().get('token'):
-            self.radio_sub.setText('Conecte o TIDAL para as estações tocarem: elas usam o rádio do TIDAL para achar faixas parecidas.')
+        if not read_tidal_token_info().get('token') and not self.spotify.connected:
+            self.radio_sub.setText('Conecte o Spotify ou o TIDAL para montar estações reais baseadas nos seus artistas e faixas.')
+        elif self.spotify.connected and not read_tidal_token_info().get('token'):
+            self.radio_sub.setText('Estações ativas com sua conta Spotify (toque qualquer cartão para carregar recomendações).')
 
     def _on_radio_card_clicked(self, item: QListWidgetItem):
         d = item.data(Qt.UserRole) or {}
@@ -10354,11 +10462,12 @@ class MainWindow(QMainWindow):
             self.start_radio(d.get('title', 'Rádio'), d.get('seeds') or [], d.get('image', ''))
 
     def start_radio(self, title: str, seeds: list[dict], image: str = '', autoplay: bool = True):
-        """Inicia uma estação: rádio do TIDAL a partir das sementes; a lista cresce sozinha perto do fim."""
+        """Inicia uma estação real: usa Spotify conectado ou rádio do TIDAL a partir das sementes."""
         info = read_tidal_token_info()
         tok, cc = info.get('token', ''), info.get('country_code', 'BR')
-        if not tok:
-            QMessageBox.information(self, APP, 'As estações usam o rádio do TIDAL. Conecte sua conta TIDAL primeiro.')
+        has_sp = bool(self.spotify.connected)
+        if not tok and not has_sp:
+            QMessageBox.information(self, APP, 'Conecte sua conta Spotify ou TIDAL primeiro para sintonizar estações reais.')
             return
         seeds = [dict(x) for x in seeds if x.get('title')]
         if not seeds:
@@ -10370,7 +10479,15 @@ class MainWindow(QMainWindow):
         self.explore_status_lbl.setText(f'📻 Sintonizando {title}...')
 
         def task():
-            return fetch_similar_tracks_for_seeds(seeds, tok, country_code=cc, limit=40)
+            if tok:
+                res = fetch_similar_tracks_for_seeds(seeds, tok, country_code=cc, limit=40)
+                if res:
+                    return res
+            if has_sp:
+                a_ids = [aid for s in seeds for aid in (s.get('artist_ids') or []) if aid]
+                t_ids = [str(s.get('spotify_id') or '') for s in seeds if s.get('spotify_id')]
+                return self.spotify.radio_tracks_for_seeds(seed_artist_ids=a_ids, seed_track_ids=t_ids, limit=30)
+            return []
 
         def done(tracks, err):
             self._radio_loading = False
@@ -10585,6 +10702,12 @@ class MainWindow(QMainWindow):
 
             def task():
                 data = {'ts': time.time(), 'me': sp.me()}
+                playlists = sp.playlists(50)
+                official_mixes = []
+                try:
+                    official_mixes = sp.official_daily_mixes(playlists)
+                except Exception:
+                    official_mixes = []
                 artists = sp.top_artists('short_term', 20) + sp.top_artists('medium_term', 20)
                 seen, uniq = set(), []
                 for a in artists:
@@ -10599,10 +10722,11 @@ class MainWindow(QMainWindow):
                         pops[a['id']] = sp.artist_top_tracks(a['id'], market=market)
                     except Exception:
                         pops[a['id']] = []
-                data['mixes'] = build_daily_mixes(uniq, user_tracks, {k: list(v) for k, v in pops.items()})
+                built_mixes = build_daily_mixes(uniq, user_tracks, {k: list(v) for k, v in pops.items()})
+                data['mixes'] = official_mixes if official_mixes else built_mixes
                 data['artists'] = [{'id': a.get('id'), 'name': a.get('name'), 'image': ((a.get('images') or [{}])[0]).get('url', ''),
                                     'tracks': pops.get(a.get('id'), [])} for a in uniq[:16]]
-                data['playlists'] = sp.playlists(30)
+                data['playlists'] = playlists
                 return data
 
             def done(data, err):
@@ -10780,9 +10904,12 @@ class MainWindow(QMainWindow):
         self._run_bg(task, done)
 
     def connect_spotify(self):
-        cid = str(self.settings.value('spotifyClientId', '') or '').strip()
         if self.spotify.connected:
-            ans = QMessageBox.question(self, APP, 'Spotify já está conectado. Deseja desconectar esta conta?')
+            mode_lbl = 'Sessão Web (sp_dc)' if self.spotify.auth_mode == 'sp_dc' else 'OAuth PKCE'
+            ans = QMessageBox.question(
+                self, APP,
+                f'Spotify conectado via {mode_lbl}.\nDeseja desconectar esta conta (para trocar de conta ou corrigir erro 403)?',
+            )
             if ans == QMessageBox.Yes:
                 self.spotify.logout()
                 self._home_data = {}
@@ -10792,13 +10919,81 @@ class MainWindow(QMainWindow):
                     pass
                 self.refresh_home()
             return
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle('Conectar Spotify — Zero Music')
+        dlg.setMinimumWidth(520)
+        lay = QVBoxLayout(dlg)
+        lay.addWidget(QLabel(
+            '<b>Escolha como conectar sua conta Spotify:</b><br>'
+            '• <b>Sessão Web (sp_dc — Recomendado, igual ao Zero Player Android):</b> evita o erro HTTP 403 em /me de apps Development Mode e acessa suas playlists e Daily Mixes reais.<br>'
+            '• <b>OAuth PKCE (Client ID):</b> fluxo oficial com seu próprio app em developer.spotify.com.'
+        ))
+        ed_spdc = QLineEdit()
+        ed_spdc.setEchoMode(QLineEdit.Password)
+        ed_spdc.setPlaceholderText('Cole o valor do cookie sp_dc (open.spotify.com → F12 → Application → Cookies → sp_dc)')
+        lay.addWidget(QLabel('Cookie sp_dc (salvo com segurança no Cofre do Windows):'))
+        lay.addWidget(ed_spdc)
+        btn_row = QHBoxLayout()
+        b_open_sp = ZButton('Abrir open.spotify.com')
+        b_open_sp.clicked.connect(lambda: QDesktopServices.openUrl(QUrl('https://open.spotify.com/')))
+        b_pkce = ZButton('Usar OAuth (Client ID)…')
+        b_cancel = ZButton('Cancelar')
+        b_ok = ZButton('Conectar com sp_dc')
+        b_ok.setObjectName('primary')
+        choice = {'mode': ''}
+
+        def _pick_spdc():
+            choice['mode'] = 'sp_dc'
+            dlg.accept()
+
+        def _pick_pkce():
+            choice['mode'] = 'pkce'
+            dlg.accept()
+
+        b_ok.clicked.connect(_pick_spdc)
+        b_pkce.clicked.connect(_pick_pkce)
+        b_cancel.clicked.connect(dlg.reject)
+        btn_row.addWidget(b_open_sp)
+        btn_row.addWidget(b_pkce)
+        btn_row.addStretch()
+        btn_row.addWidget(b_cancel)
+        btn_row.addWidget(b_ok)
+        lay.addLayout(btn_row)
+
+        if dlg.exec() != QDialog.Accepted:
+            return
+
+        if choice['mode'] == 'sp_dc':
+            sp_dc_val = ed_spdc.text().strip()
+            if not sp_dc_val:
+                QMessageBox.warning(self, APP, 'Cole o valor do cookie sp_dc para conectar.')
+                return
+            self.home_sub.setText('Validando sessão Spotify (sp_dc)...')
+            _set_busy(self.home_spotify_btn, True, 'Conectando')
+
+            def task_dc():
+                return self.spotify.connect_with_sp_dc(sp_dc_val)
+
+            def done_dc(profile, err):
+                _set_busy(self.home_spotify_btn, False)
+                if err or not profile:
+                    self.home_sub.setText(f'Spotify não conectado: {err}')
+                    QMessageBox.warning(self, APP, f'Não foi possível conectar com sp_dc:\n{err}')
+                    return
+                self.refresh_home(force=True)
+
+            self._run_bg(task_dc, done_dc)
+            return
+
+        cid = str(self.settings.value('spotifyClientId', '') or '').strip()
         if not cid:
             cid, ok = QInputDialog.getText(
-                self, 'Conectar Spotify',
+                self, 'Conectar Spotify (OAuth PKCE)',
                 'Para usar sua conta Spotify pela API oficial:\n'
                 '1. Abra developer.spotify.com/dashboard e crie um app (gratuito).\n'
                 '2. Em Redirect URIs cadastre: http://127.0.0.1:43821/callback\n'
-                '3. Marque "Web API", salve e copie o Client ID.\n\nCole o Client ID aqui:')
+                '3. Marque "Web API", adicione seu e-mail em User Management, salve e copie o Client ID.\n\nCole o Client ID aqui:')
             cid = (cid or '').strip()
             if not ok or not cid:
                 return
@@ -11807,44 +12002,73 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, APP, f'Falha ao gravar tags: {exc}')
 
     def _show_update_available_dialog(self, info):
-        notes_preview = (info.notes or 'Nova versão disponível no GitHub.').strip()
-        if len(notes_preview) > 700:
-            notes_preview = notes_preview[:700].rstrip() + '…'
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f'{APP} — Atualização disponível ({info.tag_name})')
+        dlg.setMinimumWidth(520)
+        lay = QVBoxLayout(dlg)
+        lay.setSpacing(10)
+        lay.addWidget(QLabel(f'<b>Nova versão disponível: {info.tag_name}</b>'))
+        lay.addWidget(QLabel(f'Versão instalada: <b>v{APP_VERSION}</b>  →  Nova versão: <b>{info.tag_name}</b>'))
+        notes_box = QPlainTextEdit()
+        notes_box.setReadOnly(True)
+        notes_box.setMaximumHeight(180)
+        notes_box.setPlainText((info.notes or 'Nova versão disponível no GitHub Releases.').strip())
+        lay.addWidget(notes_box)
+        status_lbl = QLabel('Suas configurações, biblioteca e credenciais serão preservadas.')
+        status_lbl.setObjectName('sub')
+        lay.addWidget(status_lbl)
+        pbar = QProgressBar()
+        pbar.setRange(0, 100)
+        pbar.setValue(0)
+        pbar.setVisible(False)
+        lay.addWidget(pbar)
+        btn_row = QHBoxLayout()
+        b_web = ZButton('Abrir no GitHub')
+        b_web.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(info.html_url)))
+        b_close = ZButton('Depois')
+        b_close.clicked.connect(dlg.reject)
         has_setup = bool(getattr(info, 'setup_url', ''))
-        target_url = info.setup_url or info.portable_url or info.html_url
-        prompt = (
-            f'Versão atual: v{APP_VERSION}\nNova versão: {info.tag_name}\n\n{notes_preview}\n\n'
-            + ('Deseja baixar e iniciar o instalador automaticamente agora?' if has_setup else 'Deseja abrir a página de download agora?')
-        )
-        resp = QMessageBox.question(
-            self,
-            f'{APP} — Nova atualização disponível ({info.tag_name})',
-            prompt,
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.Yes,
-        )
-        if resp != QMessageBox.Yes or not target_url:
-            return
-        if has_setup and os.name == 'nt':
-            self._log(f'⬇ Baixando instalador {info.tag_name}...')
+        b_install = ZButton('⬇ Baixar e Instalar' if has_setup else 'Abrir download')
+        b_install.setObjectName('primary')
+
+        def start_dl():
+            if not has_setup or os.name != 'nt':
+                QDesktopServices.openUrl(QUrl(info.setup_url or info.portable_url or info.html_url))
+                dlg.accept()
+                return
+            b_install.setEnabled(False)
+            pbar.setVisible(True)
+            pbar.setRange(0, 0)
+            status_lbl.setText(f'Baixando instalador {info.tag_name} e validando integridade...')
             fname = f'ZeroMusic_Setup_v{info.version}_Windows_x64.exe'
 
             def task_dl():
                 return download_installer(info.setup_url, app_data() / 'updates', filename=fname)
 
             def done_dl(exe_path, err):
+                pbar.setRange(0, 100)
                 if err or not exe_path:
-                    QMessageBox.warning(self, APP, f'Não foi possível baixar o instalador ({err}). Abrindo no navegador.')
-                    QDesktopServices.openUrl(QUrl(info.html_url))
+                    pbar.setValue(0)
+                    b_install.setEnabled(True)
+                    status_lbl.setText(f'Erro ao baixar instalador: {err}')
                     return
+                pbar.setValue(100)
+                status_lbl.setText(f'Instalador verificado ({exe_path.name}). Iniciando instalação...')
                 try:
                     os.startfile(str(exe_path))
                 except OSError:
                     QDesktopServices.openUrl(QUrl.fromLocalFile(str(exe_path)))
+                dlg.accept()
 
             self._run_bg(task_dl, done_dl)
-        else:
-            QDesktopServices.openUrl(QUrl(target_url))
+
+        b_install.clicked.connect(start_dl)
+        btn_row.addWidget(b_web)
+        btn_row.addStretch()
+        btn_row.addWidget(b_close)
+        btn_row.addWidget(b_install)
+        lay.addLayout(btn_row)
+        dlg.exec()
 
     def _check_app_updates_silent(self):
         self._run_bg(
@@ -12041,8 +12265,17 @@ def main():
         return
     _install_crash_logger()
     log_perf('APP_START', frozen=getattr(sys, 'frozen', False), pid=os.getpid())
+    if os.name == 'nt':
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('ZeroMage.ZeroMusic.Desktop.1')
+        except Exception:
+            pass
     qa = QApplication(sys.argv)
     qa.setApplicationName(APP)
+    app_ico = _load_app_icon()
+    if not app_ico.isNull():
+        qa.setWindowIcon(app_ico)
     qa.setStyle('Fusion')
     qa.setStyleSheet(QSS)
     # Pace continuous animations to the monitor's refresh rate (up to 180 Hz) and

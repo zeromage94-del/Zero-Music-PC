@@ -15,6 +15,7 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 OutputDir=..\release
 OutputBaseFilename=ZeroMusic_Setup_v{#AppVersion}_Windows_x64
+SetupIconFile=..\assets\zero_music.ico
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -36,8 +37,8 @@ Source: "..\dist\ZeroMusic\*"; DestDir: "{app}"; Flags: ignoreversion recursesub
 Name: "desktopicon"; Description: "Criar atalho na area de trabalho"; GroupDescription: "Atalhos:"; Flags: unchecked
 
 [Icons]
-Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; IconFilename: "{app}\{#AppExe}"
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; IconFilename: "{app}\{#AppExe}"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "Abrir {#AppName}"; Flags: nowait postinstall skipifsilent

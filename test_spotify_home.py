@@ -8,7 +8,16 @@ from unittest.mock import MagicMock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from play_history import PlayHistory
-from spotify_web import (REDIRECT_URI, SpotifyClient, authorize_url, build_daily_mixes, pkce_pair, to_track)
+from spotify_web import (
+    REDIRECT_URI,
+    SpotifyAuthError,
+    SpotifyClient,
+    authorize_url,
+    build_daily_mixes,
+    generate_totp_code,
+    pkce_pair,
+    to_track,
+)
 
 
 def _art(i, genres):
@@ -71,6 +80,61 @@ class SpotifyTests(unittest.TestCase):
             self.assertEqual(SpotifyClient(Path(tmp) / 's.json').client_id, 'cid')
             c.logout()
             self.assertFalse(c.connected)
+
+    def test_totp_sp_dc_pagination_and_403_handling(self):
+        # 1) RFC 6238 TOTP returns 6 digits deterministically
+        code1 = generate_totp_code('GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ', 1700000000)
+        code2 = generate_totp_code('GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ', 1700000000)
+        self.assertEqual(len(code1), 6)
+        self.assertTrue(code1.isdigit())
+        self.assertEqual(code1, code2)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            http = MagicMock()
+            # 2) HTTP 403 raises SpotifyAuthError with helpful sp_dc guidance
+            resp_403 = MagicMock(status_code=403)
+            resp_403.json.return_value = {'error': {'message': 'User not registered in Developer Dashboard'}}
+            http.get.return_value = resp_403
+            c = SpotifyClient(Path(tmp) / 's403.json', 'cid', session=http)
+            c.tokens = {'access_token': 'AT1', 'expires_at': 9e12, 'auth_mode': 'pkce'}
+            with self.assertRaises(SpotifyAuthError) as ctx:
+                c.me()
+            self.assertIn('403', str(ctx.exception))
+
+            # 3) Pagination across next URL in playlists() and official_daily_mixes()
+            p1 = MagicMock(status_code=200)
+            p1.json.return_value = {
+                'items': [{'id': 'dm1', 'name': 'Daily Mix 1', 'owner': {'id': 'spotify'},
+                           'tracks': {'total': 50}, 'images': [{'url': 'https://img/dm1'}]}],
+                'next': 'https://api.spotify.com/v1/me/playlists?offset=50&limit=50',
+            }
+            p2 = MagicMock(status_code=200)
+            p2.json.return_value = {
+                'items': [{'id': 'pl2', 'name': 'Minha Playlist', 'owner': {'id': 'user1'},
+                           'tracks': {'total': 12}, 'images': []}],
+                'next': None,
+            }
+            http.get.side_effect = [p1, p2]
+            pls = c.playlists(limit=100)
+            self.assertEqual([p['id'] for p in pls], ['dm1', 'pl2'])
+
+            p_tracks = MagicMock(status_code=200)
+            p_tracks.json.return_value = {
+                'items': [{'track': {
+                    'id': 'tr1', 'name': 'Kids', 'duration_ms': 302000,
+                    'artists': [{'id': 'a1', 'name': 'MGMT'}],
+                    'album': {'name': 'Oracular', 'images': [{'url': 'https://img/a1'}]},
+                    'external_ids': {'isrc': 'US123'},
+                    'external_urls': {'spotify': 'https://open.spotify.com/track/tr1'},
+                }}],
+                'next': None,
+            }
+            http.get.side_effect = [p1, p2, p_tracks]
+            dms = c.official_daily_mixes()
+            self.assertEqual(len(dms), 1)
+            self.assertEqual(dms[0]['name'], 'Daily Mix 1')
+            self.assertTrue(dms[0]['official'])
+            self.assertEqual(len(dms[0]['tracks']), 1)
 
 
 class HistoryTests(unittest.TestCase):

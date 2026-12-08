@@ -45,14 +45,17 @@ class PackagingTests(unittest.TestCase):
         self.assertIn('PrivilegesRequired=lowest', setup)
         self.assertIn('#ifndef AppVersion', setup)
         self.assertIn('ZeroMusic_Setup_v{#AppVersion}_Windows_x64', setup)
+        self.assertIn('SetupIconFile=..\\assets\\zero_music.ico', setup)
 
     def test_build_creates_single_zero_music_exe_with_hidden_ffmpeg(self):
         build = (ROOT / 'build_windows.ps1').read_text(encoding='utf-8')
         self.assertIn('--name ZeroMusic', build)
+        self.assertIn('--icon "$root/assets/zero_music.ico"', build)
         self.assertIn('--build-check', build)
         self.assertIn('ffmpeg', build)
         self.assertIn('_internal', build)
         self.assertIn('/DAppVersion=$appVer', build)
+        self.assertTrue((ROOT / 'assets/zero_music.ico').is_file())
 
 if __name__ == '__main__':
     unittest.main()

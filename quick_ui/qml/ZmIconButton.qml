@@ -12,6 +12,7 @@ Item {
     property int iconSize: 18
     property string tip: ""
     property bool tipBelow: false
+    property bool spinning: false
     property color hoverFill: Qt.rgba(1, 1, 1, 0.12)
     signal clicked()
     implicitWidth: iconSize + 14
@@ -29,11 +30,18 @@ Item {
         Behavior on color { ColorAnimation { duration: 120 } }
     }
     Image {
+        id: iconImg
         anchors.centerIn: parent
         width: ib.iconSize; height: ib.iconSize
         sourceSize: Qt.size(ib.iconSize * 2, ib.iconSize * 2)
         source: "image://zm/" + ib.family + "/" + ib.kind + "/" + ib.hex(ib.active ? ib.activeTint : ib.tint)
         smooth: true
+        rotation: 0
+        RotationAnimator on rotation {
+            running: ib.spinning
+            from: 0; to: 360; duration: 900; loops: Animation.Infinite
+            onRunningChanged: if (!running) iconImg.rotation = 0
+        }
     }
     scale: ma.pressed ? 0.9 : 1.0
     Behavior on scale { NumberAnimation { duration: 90 } }

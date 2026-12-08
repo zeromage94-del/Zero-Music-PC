@@ -30,11 +30,13 @@ $tiddlExtra = @('--collect-all', 'click', '--collect-all', 'rich')
 if ($LASTEXITCODE -eq 0) { $tiddlExtra += @('--collect-all', 'typer') }
 
 RunPython -m PyInstaller --noconfirm --clean --onedir --windowed --name ZeroMusic `
+  --icon "$root/assets/zero_music.ico" `
   --collect-all keyring --collect-submodules keyring.backends `
   --collect-all tiddl @tiddlExtra `
   --collect-all yt_dlp --collect-data yt_dlp `
   --collect-all mutagen --collect-all soundfile --collect-all certifi --collect-all pykakasi `
   --add-data "$root/quick_ui/qml;quick_ui/qml" `
+  --add-data "$root/assets;assets" `
   --hidden-import PySide6.QtQuick --hidden-import PySide6.QtQuickWidgets --hidden-import PySide6.QtQml `
   --distpath dist --workpath build/gui --specpath build/specs app.py
 

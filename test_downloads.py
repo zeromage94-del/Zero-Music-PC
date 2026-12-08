@@ -571,9 +571,9 @@ class DownloadConfigAndCliTests(unittest.TestCase):
             with patch.object(mlm_app.PlaylistPreviewDialog, '_load_preview', return_value=None):
                 dlg = mlm_app.PlaylistPreviewDialog(win, 'https://open.spotify.com/playlist/123')
             try:
-                self.assertEqual(dlg.table.columnCount(), 4)
-                headers = [dlg.table.horizontalHeaderItem(i).text() for i in range(4)]
-                self.assertEqual(headers, ['✓', 'Faixa', 'Artista', 'Qualidade / Fonte'])
+                self.assertEqual(dlg.table.columnCount(), 6)
+                headers = [dlg.table.horizontalHeaderItem(i).text() for i in range(6)]
+                self.assertEqual(headers, ['✓', '#', 'Faixa', 'Artista', 'Álbum', 'Duração / Fonte'])
                 self.assertEqual(dlg.table.horizontalScrollBarPolicy(), Qt.ScrollBarAsNeeded)
                 dlg.tracks = [
                     {'title': 'Song 1', 'artist': 'Artist 1', 'url': 'https://open.spotify.com/track/1', 'quality': 'Spotify HQ'},
@@ -1341,15 +1341,16 @@ class DownloadConfigAndCliTests(unittest.TestCase):
                 win.show()
                 app.processEvents()
 
-                # 1. AnimatedNavButton sidebar items
+                # 1. AnimatedNavButton sidebar items (Explorar TIDAL removido da sidebar)
                 self.assertTrue(all(isinstance(b, mlm_app.AnimatedNavButton) for b in win.nav_buttons))
-                win._switch(mlm_app.TAB_EXPLORE)
-                explore_btn = win.nav_buttons[win.nav_indices.index(mlm_app.TAB_EXPLORE)]
+                self.assertNotIn(mlm_app.TAB_EXPLORE, win.nav_indices)
+                win._switch(mlm_app.TAB_RADIO)
+                radio_btn = win.nav_buttons[win.nav_indices.index(mlm_app.TAB_RADIO)]
                 deadline = time.monotonic() + 0.6
-                while time.monotonic() < deadline and explore_btn.activeProgress < 0.99:
+                while time.monotonic() < deadline and radio_btn.activeProgress < 0.99:
                     app.processEvents()
                     time.sleep(0.01)
-                self.assertGreaterEqual(explore_btn.activeProgress, 0.9)
+                self.assertGreaterEqual(radio_btn.activeProgress, 0.9)
 
                 # 2. PulsingStatusDot sync with active jobs
                 self.assertTrue(hasattr(win, 'top_status_dot'))
@@ -1401,6 +1402,18 @@ class DownloadConfigAndCliTests(unittest.TestCase):
                 win.active_jobs.clear()
                 win.close()
                 app.processEvents()
+
+    def test_tidal_mp4_wrapped_flac_and_variant_session_guard(self):
+        import audio_engine
+        from download_robust import DownloadError, verify_audio_payload
+
+        self.assertIn('session', audio_engine._VARIANT_WORDS)
+        self.assertIn('bbc', audio_engine._VARIANT_WORDS)
+        mp4_fake = b'\x00\x00\x00\x18ftypiso5' + (b'\x00' * 4096)
+        verify_audio_payload(mp4_fake, '.m4a')
+        with self.assertRaises(DownloadError):
+            verify_audio_payload(b'<html><body>error</body></html>' + (b' ' * 4096), '.m4a')
+        verify_audio_payload(b'fLaC' + (b'\x00' * 4096), '.flac')
 
 
 if __name__ == '__main__':
