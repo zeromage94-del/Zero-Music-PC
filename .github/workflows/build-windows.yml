@@ -95,6 +95,13 @@ jobs:
             - `ZeroMusic_Setup_v${{ env.ZM_RELEASE_VERSION }}_Windows_x64.exe`: instalador (não exige administrador)
             - `ZeroMusic_Portatil_v${{ env.ZM_RELEASE_VERSION }}_Windows_x64.zip`: versão portátil, é só extrair e abrir `ZeroMusic.exe`
 
+            Novidades da v1.10.0:
+            - Correção definitiva de downloads TIDAL FLAC (`assinatura de contêiner .flac inválida` em streams MP4/fMP4).
+            - Login Spotify por sessão (`sp_dc` + TOTP RFC 6238, paridade com o Zero Player Android), cofre seguro no Keyring do Windows, tratamento claro para HTTP 403, paginação completa e Daily Mixes oficiais.
+            - Fallback automático TIDAL → Qobuz no motor de downloads, capas reais na pré-visualização de playlists Spotify e filtro contra sessões de rádio (`session`/`bbc`) no matching.
+            - Limpeza geral da interface: remoção de `Explorar TIDAL`, `MP3 Relógio` e botões poluídos na Biblioteca (`Músicas`), barra da fila responsiva com pasta de destino visível, auto-scan pós-download, proteção contra pastas `Temp\tmp*` no `QSettings`, correção do botão/tooltip rotacionado e diálogo dedicado do atualizador.
+            - Ícone oficial do Zero Music aplicado na janela, barra de tarefas (`AppUserModelID`), executável `.exe` e instalador Windows.
+
             Novidades da v1.9.0:
             - Refatoração modular progressiva (`audio_audit.py` e `tag_editor.py` extraídos do núcleo `app.py`).
             - Editor rápido de tags e capa embutida direto na Biblioteca (FLAC/MP3/M4A).
